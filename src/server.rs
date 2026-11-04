@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub(crate) mod host;
 mod model;
 mod mru;
+pub(crate) mod plugin_paths;
 pub use model::*;
 
 pub struct State {
@@ -388,7 +389,7 @@ impl State {
         let pair = pty.openpty(size).map_err(|e| anyhow!("{e}"))?;
         let shell = self.cfg.default_shell();
         let words = commands::tokenize(&shell);
-        let words = startup_shell.unwrap_or(&words);
+        let mut words = startup_shell.unwrap_or(&words).to_vec();
         let program = words.first().map(|s| s.as_str()).unwrap_or("sh");
         let mut cmd = if cfg!(windows) && self.cfg.pane_utf8 {
             let mut bootstrap = CommandBuilder::new(std::env::current_exe()?);
@@ -398,9 +399,6 @@ impl State {
         } else {
             CommandBuilder::new(program)
         };
-        for a in words.iter().skip(1) {
-            cmd.arg(a);
-        }
         cmd.env("TERM", "xterm-256color");
         // Crew re-renders pane cells with 24-bit SGR, so advertise truecolor to children.
         cmd.env("COLORTERM", "truecolor");
@@ -418,6 +416,76 @@ impl State {
         }
         for (key, value) in env {
             cmd.env(key, value);
+        }
+        let mut plugin_paths = plugin_paths::current();
+        if !plugin_paths.dirs.is_empty() {
+            let base = cmd.get_env("PATH").map(std::env::split_paths);
+            let joined = std::env::join_paths(
+                plugin_paths
+                    .dirs
+                    .iter()
+                    .cloned()
+                    .chain(base.into_iter().flatten()),
+            );
+            match joined {
+                Ok(path) => {
+                    cmd.env("PATH", path);
+                    let no_profile = words.iter().skip(1).any(|word| {
+                        let option = word.trim_start_matches(['-', '/']).to_ascii_lowercase();
+                        word.starts_with(['-', '/'])
+                            && option.len() >= 3
+                            && "noprofile".starts_with(&option)
+                    });
+                    if cfg!(windows) && !no_profile {
+                        let prefix = std::env::join_paths(&plugin_paths.dirs)
+                            .expect("validated plugin PATH directories")
+                            .to_string_lossy()
+                            .replace('\'', "''");
+                        let init = format!(
+                            "& {{ $p = '{prefix}'; $v = [string]$env:Path; $pos = 0; \
+                             while ($pos -le $v.Length - $p.Length) {{ \
+                               $i = $v.IndexOf($p, $pos, [StringComparison]::OrdinalIgnoreCase); \
+                               if ($i -lt 0) {{ break }}; $end = $i + $p.Length; \
+                               if (($i -eq 0 -or $v[$i-1] -eq ';') -and \
+                                   ($end -eq $v.Length -or $v[$end] -eq ';')) {{ \
+                                 if ($end -lt $v.Length) {{ $v = $v.Remove($i, $p.Length + 1) }} \
+                                 elseif ($i -gt 0) {{ $v = $v.Remove($i - 1, $p.Length + 1) }} \
+                                 else {{ $v = '' }}; break \
+                               }}; $pos = $i + $p.Length \
+                             }}; if ($v.Length -eq 0) {{ $env:Path = $p }} \
+                             else {{ $env:Path = $p + ';' + $v }} }}"
+                        );
+                        if startup_shell.is_some() {
+                            let command = words.last_mut().expect("PowerShell startup command");
+                            *command = format!(
+                                "{init}; . ([scriptblock]::Create('{}'))",
+                                command.replace('\'', "''")
+                            );
+                        } else {
+                            match crate::workspace::powershell_startup_shell(&shell, Some(&init)) {
+                                Ok(Some(argv)) => words = argv,
+                                Ok(None) => {}
+                                Err(error) => plugin_paths.diagnostics.push(format!(
+                                    "post-profile plugin PATH initialization skipped: {}",
+                                    error.message
+                                )),
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    plugin_paths.dirs.clear();
+                    plugin_paths.diagnostics.push(format!(
+                        "cannot prepend plugin directories to PATH: {error}"
+                    ));
+                }
+            }
+        }
+        for a in words.iter().skip(1) {
+            cmd.arg(a);
+        }
+        for diagnostic in &plugin_paths.diagnostics {
+            crate::log!("pane {id}: {diagnostic}");
         }
         cmd.env("CREW", format!("{id}"));
         cmd.env("CREW_PANE_ID", crate::api::pane_id_str(id));
@@ -475,6 +543,12 @@ impl State {
             label: None,
             cwd: start_dir,
             env: env.clone(),
+            plugin_path_dirs: plugin_paths
+                .dirs
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            plugin_path_diagnostics: plugin_paths.diagnostics,
             host_lost: None,
             root_exited: None,
         };
@@ -1593,8 +1667,12 @@ fn handle_conn(shared: Shared, cid: usize, stream: interprocess::local_socket::S
             }
         }
         Command::Run { line } => {
+            let parsed = commands::parse(&line);
+            let _plugin_paths =
+                matches!(&parsed, Ok(Cmd::SplitWindow { .. } | Cmd::NewWindow { .. }))
+                    .then(plugin_paths::prepare);
             let mut st = crate::api::lock(&shared);
-            let res = commands::parse(&line).and_then(|c| match c {
+            let res = parsed.and_then(|c| match c {
                 Cmd::CapturePane {
                     target,
                     print: true,
@@ -1643,6 +1721,7 @@ fn handle_conn(shared: Shared, cid: usize, stream: interprocess::local_socket::S
             detached,
             env,
         } => {
+            let _plugin_paths = create.then(plugin_paths::prepare);
             let mut st = crate::api::lock(&shared);
             let name = match workspace_id {
                 Some(id) => workspace_attach_name(&st, id, expected_epoch.as_deref()),
@@ -1698,13 +1777,41 @@ fn handle_conn(shared: Shared, cid: usize, stream: interprocess::local_socket::S
             }
             st.mark_dirty();
             drop(st);
-            while let Ok(msg) = read_msg::<ClientMsg>(&mut r) {
+            drop(_plugin_paths);
+            'events: while let Ok(msg) = read_msg::<ClientMsg>(&mut r) {
                 if let ClientMsg::Event(ev) = msg {
-                    let mut st = crate::api::lock(&shared);
-                    if !st.clients.contains_key(&cid) {
+                    let mut plugin_paths = None;
+                    loop {
+                        let mut st = crate::api::lock(&shared);
+                        let Some(client) = st.clients.get(&cid) else {
+                            break 'events;
+                        };
+                        let may_run_command = match &ev {
+                            crossterm::event::Event::Key(key) => {
+                                client.prefix
+                                    || matches!(key.code, KeyCode::F(_))
+                                    || (client.prompt.is_some()
+                                        && matches!(
+                                            key.code,
+                                            KeyCode::Enter | KeyCode::Char('y' | 'Y')
+                                        ))
+                            }
+                            crossterm::event::Event::Mouse(mouse) => matches!(
+                                mouse.kind,
+                                crossterm::event::MouseEventKind::Down(
+                                    crossterm::event::MouseButton::Left
+                                )
+                            ),
+                            _ => false,
+                        };
+                        if may_run_command && plugin_paths.is_none() {
+                            drop(st);
+                            plugin_paths = Some(plugin_paths::prepare());
+                            continue;
+                        }
+                        st.handle_event(&shared, cid, ev);
                         break;
                     }
-                    st.handle_event(&shared, cid, ev);
                 }
             }
             crate::api::lock(&shared).clients.remove(&cid);
@@ -1752,6 +1859,7 @@ pub fn run() -> Result<()> {
         }
     }
     if crate::api::lock(&shared).cfg.persist {
+        let _plugin_paths = plugin_paths::prepare();
         match crate::persist::restore_on_start(&shared) {
             Ok(n) => crate::log!("restored {n} sessions"),
             Err(e) => crate::log!("restore failed: {e}"),
