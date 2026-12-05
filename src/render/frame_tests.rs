@@ -1,4 +1,4 @@
-//! Frame reuse tests. A counting allocator (per thread, so parallel tests do
+//! Frame reuse and idle-frame tests. A counting allocator (per thread, so parallel tests do
 //! not disturb each other) measures how many heap allocations one redraw makes.
 use super::*;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -55,6 +55,40 @@ fn text_grid(frame: &mut Frame, w: u16, h: u16, line: &str) -> Grid {
 }
 
 #[test]
+fn an_unchanged_frame_sends_nothing() {
+    let mut f = Frame::default();
+    let g = text_grid(&mut f, 20, 3, "abc 中文");
+    assert!(
+        !emit(&mut f, g, Some((1, 1))).is_empty(),
+        "first frame is full"
+    );
+    let g = text_grid(&mut f, 20, 3, "abc 中文");
+    assert_eq!(
+        emit(&mut f, g, Some((1, 1))),
+        "",
+        "idle tick sends no bytes"
+    );
+    // only the cursor moved: just the move and show, no cell output
+    let g = text_grid(&mut f, 20, 3, "abc 中文");
+    let out = emit(&mut f, g, Some((4, 2)));
+    assert!(out.contains("\x1b[3;5H"), "{out:?}");
+    assert!(!out.contains("abc"), "{out:?}");
+    // hiding the cursor is a change too
+    let g = text_grid(&mut f, 20, 3, "abc 中文");
+    assert!(!emit(&mut f, g, None).is_empty());
+    let g = text_grid(&mut f, 20, 3, "abc 中文");
+    assert_eq!(emit(&mut f, g, None), "");
+    // one changed cell is sent
+    let g = text_grid(&mut f, 20, 3, "abd 中文");
+    let out = emit(&mut f, g, None);
+    assert!(out.contains('d') && !out.contains("abd"), "{out:?}");
+    // an invalidated frame is redrawn whole even when the cells are the same
+    f.invalidate();
+    let g = text_grid(&mut f, 20, 3, "abd 中文");
+    assert!(emit(&mut f, g, None).contains("abd"));
+}
+
+#[test]
 fn recycled_grid_matches_a_fresh_one() {
     let mut f = Frame::default();
     let g = text_grid(&mut f, 12, 2, "寬字元wide");
@@ -98,7 +132,7 @@ fn render_client_reuses_its_frame_buffers() {
     }
     let mut out = None;
     let n = allocations(|| out = render_client(&st, &mut c));
-    assert!(out.is_some());
+    assert_eq!(out.as_deref(), Some(""), "nothing changed, nothing sent");
     // 8000 cells: a fresh grid alone used to cost one allocation per cell
     assert!(n < 1000, "{n} allocations for an idle 160x50 frame");
 }

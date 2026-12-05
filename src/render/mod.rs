@@ -102,6 +102,8 @@ pub struct Frame {
     cells: Vec<Cell>,
     w: u16,
     h: u16,
+    /// terminal cursor the last frame left visible (`None`: hidden)
+    cursor: Option<(u16, u16)>,
     /// the frame before the last one, recycled as the next grid so its cell strings keep
     /// their heap buffers instead of being reallocated every frame
     spare: Vec<Cell>,
@@ -446,9 +448,14 @@ fn emit(frame: &mut Frame, g: Grid, cursor_pos: Option<(u16, u16)>) -> String {
         ansi!(out, cursor::MoveTo(x, y), cursor::Show);
     }
     ansi!(out, terminal::EndSynchronizedUpdate);
-    let _ = changed;
+    // Nothing to tell the terminal: send nothing at all, so the idle render tick does not
+    // hide and re-show the cursor (restarting its blink) or wake the client for no change.
+    if !full && !changed && frame.cursor == cursor_pos {
+        out.clear();
+    }
     frame.w = g.w;
     frame.h = g.h;
+    frame.cursor = cursor_pos;
     frame.spare = std::mem::replace(&mut frame.cells, g.cells);
     out
 }
