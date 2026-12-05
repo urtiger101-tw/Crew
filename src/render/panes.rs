@@ -1,7 +1,7 @@
 //! Pane contents (vt100 cells, copy-mode label, cursor), pane title rows, and the separators
 //! between panes (ui-spec §3.1, §3.4, UI-03, UI-11).
 use super::overlay::status_word;
-use super::{BOLD, Cell, Ctx, DIM, Grid, INVERSE, ITALIC, UNDER, cut};
+use super::{BOLD, Ctx, DIM, Grid, INVERSE, ITALIC, UNDER, cut};
 use crate::api::{AgentInfo, pane_id_str};
 use crate::i18n::{Lang, tr, trf};
 use crate::layout::Rect;
@@ -62,21 +62,15 @@ pub(super) fn draw_panes(g: &mut Grid, cx: &Ctx, covered: &mut [bool]) -> Option
                     attrs ^= INVERSE;
                 }
                 let txt = cell.contents();
-                g.put(
+                g.put_str(
                     x,
                     y,
-                    Cell {
-                        s: if txt.is_empty() {
-                            " ".into()
-                        } else {
-                            txt.to_string()
-                        },
-                        fg: conv(cell.fgcolor(), cx.theme.c(cx.theme.pane_fg)),
-                        bg: conv(cell.bgcolor(), cx.theme.c(cx.theme.pane_bg)),
-                        attrs,
-                        wide: cell.is_wide(),
-                        skip: cell.is_wide_continuation(),
-                    },
+                    if txt.is_empty() { " " } else { txt },
+                    conv(cell.fgcolor(), cx.theme.c(cx.theme.pane_fg)),
+                    conv(cell.bgcolor(), cx.theme.c(cx.theme.pane_bg)),
+                    attrs,
+                    cell.is_wide(),
+                    cell.is_wide_continuation(),
                 );
             }
         }
@@ -476,21 +470,12 @@ pub(super) fn draw_borders(g: &mut Grid, cx: &Ctx, covered: &[bool]) {
         } else {
             (theme.c(theme.border), 0)
         };
-        g.put(
-            e.x,
-            e.y,
-            Cell {
-                s: e.glyph.into(),
-                fg,
-                bg: if theme.aurora {
-                    theme.c(theme.base_bg)
-                } else {
-                    Color::Reset
-                },
-                attrs,
-                ..Cell::default()
-            },
-        );
+        let bg = if theme.aurora {
+            theme.c(theme.base_bg)
+        } else {
+            Color::Reset
+        };
+        g.fill(e.x, e.y, e.glyph, fg, bg, attrs);
     }
 }
 

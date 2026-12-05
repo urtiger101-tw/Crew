@@ -4,7 +4,7 @@
 //! Geometry is pure ([`status_layout`], [`which_key`], [`prompt_view`]). Drawing paints the
 //! segments that layout returns, and the window hit ranges come from the same output, so a
 //! click lands on the columns that were drawn.
-use super::{BOLD, Cell, Ctx, DIM, Grid, INVERSE, cut};
+use super::{BOLD, Ctx, DIM, Grid, INVERSE, cut};
 use crate::api::{Status, agent};
 
 use crate::i18n::{Lang, tr};
@@ -654,16 +654,7 @@ fn paint(g: &mut Grid, y: u16, segs: &[Seg], t: &Theme) {
 
 fn fill_row(g: &mut Grid, y: u16, w: u16, (fg, bg, attrs): Style) {
     for x in 0..w {
-        g.put(
-            x,
-            y,
-            Cell {
-                fg,
-                bg,
-                attrs,
-                ..Cell::default()
-            },
-        );
+        g.fill(x, y, " ", fg, bg, attrs);
     }
 }
 

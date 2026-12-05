@@ -4,7 +4,7 @@
 //! Geometry is pure ([`toolbar_layout`]). The drawer paints the buttons that layout returns
 //! and the mouse code hit-tests the same output ([`toolbar_hit_at`]), so a click lands on the
 //! columns that were drawn.
-use super::{BOLD, Cell, Ctx, DIM, Grid, INVERSE};
+use super::{BOLD, Ctx, DIM, Grid, INVERSE};
 use crate::commands::{self, Cmd};
 use crate::config::{Config, TOOLBAR_MAX_BUTTONS};
 use crate::i18n::{Lang, tr};
@@ -226,28 +226,10 @@ pub(super) fn draw_toolbar(g: &mut Grid, cx: &Ctx) {
     let (x0, w) = (cx.area.x, cx.area.w);
     let (fg, bg, attrs) = bar_style(t);
     for x in x0..x0.saturating_add(w) {
-        g.put(
-            x,
-            0,
-            Cell {
-                fg,
-                bg,
-                attrs,
-                ..Cell::default()
-            },
-        );
+        g.fill(x, 0, " ", fg, bg, attrs);
     }
     for x in x0..x0.saturating_add(w) {
-        g.put(
-            x,
-            1,
-            Cell {
-                s: t.g.hline.into(),
-                fg: t.c(t.border),
-                bg: t.c(t.bar_bg),
-                ..Cell::default()
-            },
-        );
+        g.fill(x, 1, t.g.hline, t.c(t.border), t.c(t.bar_bg), 0);
     }
     let items = toolbar_items(&cx.st.cfg, cx.lang, t.ascii);
     let layout = toolbar_layout(&items, w, t.g.ellipsis);
@@ -270,6 +252,7 @@ pub(super) fn draw_toolbar(g: &mut Grid, cx: &Ctx) {
 mod tests {
     use super::*;
     use crate::config::ToolbarButton;
+    use crate::render::Cell;
 
     fn item(key: &str, label: &str, command: &str) -> Item {
         Item {

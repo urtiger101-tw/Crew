@@ -4,7 +4,7 @@
 //! targets are pure functions over a [`NodeSession`] snapshot, so they are unit-tested without
 //! ptys. `Client.chooser` stores the selected row and the filter packed in one `usize`
 //! (see [`pack_chooser`]), so the server needs no new field.
-use super::{BOLD, Cell, Ctx, DIM, Grid, INVERSE, cut};
+use super::{BOLD, Ctx, DIM, Grid, INVERSE, cut};
 use crate::api::Status;
 use crate::i18n::{Lang, tr, trf};
 use crate::server::{Pane, State};
@@ -682,15 +682,7 @@ fn draw_frame(g: &mut Grid, cx: &Ctx, b: Geom) {
                 (_, _, true, _) | (_, _, _, true) => cx.theme.g.vline,
                 _ => " ",
             };
-            g.put(
-                b.x + xx,
-                b.y + yy,
-                Cell {
-                    s: s.into(),
-                    fg: color,
-                    ..Cell::default()
-                },
-            );
+            g.fill(b.x + xx, b.y + yy, s, color, Color::Reset, 0);
         }
     }
 }
@@ -735,17 +727,7 @@ fn draw_row(g: &mut Grid, cx: &Ctx, x0: u16, y: u16, inner_w: usize, line: &Line
     let end = x0 + inner_w as u16;
     if selected {
         for xx in x0.saturating_sub(1)..=end {
-            g.put(
-                xx,
-                y,
-                Cell {
-                    s: " ".into(),
-                    fg: base_fg,
-                    bg,
-                    attrs: base_attr,
-                    ..Cell::default()
-                },
-            );
+            g.fill(xx, y, " ", base_fg, bg, base_attr);
         }
     }
     let (muted_fg, muted_attr) = muted_style(t);

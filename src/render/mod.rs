@@ -60,9 +60,27 @@ const DIM: u8 = 16;
 impl Cell {
     /// Turn this cell into a narrow space, keeping its colors and attributes.
     fn blank(&mut self) {
-        self.s = " ".into();
+        set_text(&mut self.s, " ");
         self.wide = false;
         self.skip = false;
+    }
+
+    /// Return this cell to [`Cell::default`] while keeping its string's heap buffer.
+    fn reset(&mut self) {
+        set_text(&mut self.s, " ");
+        self.fg = Color::Reset;
+        self.bg = Color::Reset;
+        self.attrs = 0;
+        self.wide = false;
+        self.skip = false;
+    }
+}
+
+/// Replace `dst` with `src`, reusing its allocation (no-op when equal).
+fn set_text(dst: &mut String, src: &str) {
+    if dst != src {
+        dst.clear();
+        dst.push_str(src);
     }
 }
 
@@ -84,11 +102,26 @@ pub struct Frame {
     cells: Vec<Cell>,
     w: u16,
     h: u16,
+    /// the frame before the last one, recycled as the next grid so its cell strings keep
+    /// their heap buffers instead of being reallocated every frame
+    spare: Vec<Cell>,
 }
 
 impl Frame {
     pub fn invalidate(&mut self) {
         self.cells.clear();
+    }
+
+    /// A blank `w`x`h` cell buffer, reusing the recycled one when there is one.
+    fn take_blank(&mut self, w: u16, h: u16) -> Vec<Cell> {
+        let n = usize::from(w) * usize::from(h);
+        let mut cells = std::mem::take(&mut self.spare);
+        cells.truncate(n);
+        for c in &mut cells {
+            c.reset();
+        }
+        cells.resize(n, Cell::default());
+        cells
     }
 }
 
@@ -103,26 +136,54 @@ impl Grid {
     /// blanks the other half (a later layer such as a label, divider or overlay may start on
     /// a continuation cell), and a wide character that does not fit before the right edge
     /// becomes a blank. Without this the terminal is sent half a pair and erases the glyph.
-    fn put(&mut self, x: u16, y: u16, mut c: Cell) {
+    #[cfg(test)]
+    fn put(&mut self, x: u16, y: u16, c: Cell) {
+        self.put_str(x, y, &c.s, c.fg, c.bg, c.attrs, c.wide, c.skip);
+    }
+
+    /// One narrow cell holding `s` (a space or a single-column glyph) in place.
+    fn fill(&mut self, x: u16, y: u16, s: &str, fg: Color, bg: Color, attrs: u8) {
+        self.put_str(x, y, s, fg, bg, attrs, false, false);
+    }
+
+    /// [`Grid::put`] without building a [`Cell`]: the text is copied into the cell's existing
+    /// string, so redrawing a recycled grid allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn put_str(
+        &mut self,
+        x: u16,
+        y: u16,
+        s: &str,
+        fg: Color,
+        bg: Color,
+        attrs: u8,
+        wide: bool,
+        skip: bool,
+    ) {
         if x >= self.w || y >= self.h {
             return;
         }
         let row = y as usize * self.w as usize;
         let i = row + x as usize;
-        if c.wide && x + 1 >= self.w {
-            c = Cell {
-                s: " ".into(),
-                wide: false,
-                ..c
-            };
-        }
-        if !c.skip && self.cells[i].skip && x > 0 && self.cells[i - 1].wide {
+        // a wide character that does not fit before the right edge becomes a blank
+        let (s, wide) = if wide && x + 1 >= self.w {
+            (" ", false)
+        } else {
+            (s, wide)
+        };
+        if !skip && self.cells[i].skip && x > 0 && self.cells[i - 1].wide {
             self.cells[i - 1].blank();
         }
-        if !c.wide && self.cells[i].wide && x + 1 < self.w && self.cells[i + 1].skip {
+        if !wide && self.cells[i].wide && x + 1 < self.w && self.cells[i + 1].skip {
             self.cells[i + 1].blank();
         }
-        self.cells[i] = c;
+        let c = &mut self.cells[i];
+        set_text(&mut c.s, s);
+        c.fg = fg;
+        c.bg = bg;
+        c.attrs = attrs;
+        c.wide = wide;
+        c.skip = skip;
     }
     /// Write text truncated to `max` display columns (CJK aware). Returns columns used.
     #[allow(clippy::too_many_arguments)]
@@ -137,31 +198,9 @@ impl Grid {
             if cx + cw > limit {
                 break;
             }
-            self.put(
-                cx,
-                y,
-                Cell {
-                    s: cluster.to_string(),
-                    fg,
-                    bg,
-                    attrs,
-                    wide: cw == 2,
-                    skip: false,
-                },
-            );
+            self.put_str(cx, y, cluster, fg, bg, attrs, cw == 2, false);
             if cw == 2 {
-                self.put(
-                    cx + 1,
-                    y,
-                    Cell {
-                        s: String::new(),
-                        fg,
-                        bg,
-                        attrs,
-                        wide: false,
-                        skip: true,
-                    },
-                );
+                self.put_str(cx + 1, y, "", fg, bg, attrs, false, true);
             }
             cx += cw;
         }
@@ -196,30 +235,33 @@ fn restore_label(pane: &crate::server::Pane, lang: crate::i18n::Lang) -> Option<
 }
 
 /// Keep zero-width marks and width-combining emoji sequences in one terminal cell.
-fn display_clusters(s: &str) -> Vec<&str> {
-    let mut result = Vec::new();
+/// Lazy, so drawing a label allocates nothing.
+fn display_clusters(s: &str) -> impl Iterator<Item = &str> {
     let mut chars = s.char_indices().peekable();
-    while let Some((start, ch)) = chars.next() {
-        if ch.is_control() {
-            continue;
-        }
-        let mut end = start + ch.len_utf8();
-        while let Some(&(next, ch)) = chars.peek() {
+    std::iter::from_fn(move || {
+        loop {
+            let (start, ch) = chars.next()?;
             if ch.is_control() {
-                break;
+                continue;
             }
-            let next_end = next + ch.len_utf8();
-            let width = s[start..end].width();
-            let char_width = ch.width().unwrap_or(0);
-            if char_width != 0 && s[start..next_end].width() >= width + char_width {
-                break;
+            let mut end = start + ch.len_utf8();
+            while let Some(&(next, ch)) = chars.peek() {
+                // a printable ASCII character always starts a new cell
+                if ch.is_control() || ch.is_ascii() {
+                    break;
+                }
+                let next_end = next + ch.len_utf8();
+                let width = s[start..end].width();
+                let char_width = ch.width().unwrap_or(0);
+                if char_width != 0 && s[start..next_end].width() >= width + char_width {
+                    break;
+                }
+                chars.next();
+                end = next_end;
             }
-            chars.next();
-            end = next_end;
+            return Some(&s[start..end]);
         }
-        result.push(&s[start..end]);
-    }
-    result
+    })
 }
 
 /// Cut `s` to at most `max` display columns, ending in `ell` when cut (use
@@ -252,7 +294,7 @@ pub fn render_client(st: &State, c: &mut Client) -> Option<String> {
     let mut g = Grid {
         w,
         h,
-        cells: vec![Cell::default(); w as usize * h as usize],
+        cells: c.frame.take_blank(w, h),
     };
     let mut covered = vec![false; w as usize * h as usize];
     let win = &s.windows[s.active];
@@ -407,7 +449,7 @@ fn emit(frame: &mut Frame, g: Grid, cursor_pos: Option<(u16, u16)>) -> String {
     let _ = changed;
     frame.w = g.w;
     frame.h = g.h;
-    frame.cells = g.cells;
+    frame.spare = std::mem::replace(&mut frame.cells, g.cells);
     out
 }
 
@@ -718,3 +760,6 @@ mod tests {
         assert_eq!(out.matches("\x1b[36m┃").count(), 2, "{out:?}");
     }
 }
+
+#[cfg(test)]
+mod frame_tests;

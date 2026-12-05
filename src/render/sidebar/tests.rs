@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::Cell;
 use crate::theme::ASCII;
 
 /// Session index of the attached group in [`sixteen_groups`].

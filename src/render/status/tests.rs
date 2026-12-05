@@ -1,6 +1,7 @@
 use super::*;
 use crate::commands::DEFAULT_BINDINGS;
 use crate::layout::Node;
+use crate::render::Cell;
 use crate::server::{Message, Window};
 use crate::theme::{ASCII, UNICODE};
 use crossterm::style::Color;
