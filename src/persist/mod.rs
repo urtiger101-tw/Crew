@@ -15,7 +15,7 @@ use anyhow::Context;
 pub(crate) use resume::quote_resume;
 use snapshot::{LeafSnap, SessionSnap};
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -37,12 +37,20 @@ pub(crate) fn state_path() -> Option<PathBuf> {
 }
 
 fn selected_state_path() -> io::Result<Option<PathBuf>> {
-    if let Some(p) = crate::brand::env_os("STATE").filter(|p| !p.is_empty()) {
+    select_state_path(crate::brand::env_os("STATE"), dirs::data_local_dir)
+}
+
+fn select_state_path(
+    state_override: Option<OsString>,
+    data_local_dir: impl FnOnce() -> Option<PathBuf>,
+) -> io::Result<Option<PathBuf>> {
+    if let Some(p) = state_override.filter(|p| !p.is_empty()) {
         return Ok(Some(PathBuf::from(p)));
     }
-    let base = dirs::data_local_dir().ok_or_else(|| {
-        io::Error::new(ErrorKind::NotFound, "local data directory is unavailable")
-    })?;
+    // Without an override or a default directory, this daemon has no snapshot path.
+    let Some(base) = data_local_dir() else {
+        return Ok(None);
+    };
     let file = state_file_name(&ipc::base_name());
     let legacy = legacy_state_file_name();
     resolve_state_path(&base, &file, legacy.as_deref(), &legacy_socket_live)

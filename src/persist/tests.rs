@@ -1121,6 +1121,30 @@ fn deferred_resolution_makes_save_autosave_clear_and_restore_write_nothing() {
 }
 
 #[test]
+fn save_on_stop_allows_an_unconfigured_snapshot_when_the_default_directory_is_unavailable() {
+    let st = one_session_state();
+    for state_override in [None, Some(OsString::new())] {
+        let selected = select_state_path(state_override, || None).unwrap();
+        assert_eq!(selected, None);
+        save_now_at(selected.as_deref(), &st).unwrap();
+    }
+}
+
+#[test]
+fn save_on_stop_still_writes_an_explicit_snapshot_without_a_default_directory() {
+    let base = scratch_dir("state-override-without-default");
+    let path = base.join("explicit.json");
+    let selected = select_state_path(Some(path.clone().into_os_string()), || {
+        panic!("an explicit state path should not query the default directory")
+    })
+    .unwrap();
+    assert_eq!(selected.as_deref(), Some(path.as_path()));
+    save_now_at(selected.as_deref(), &one_session_state()).unwrap();
+    assert!(decode_snapshot(&fs::read(&path).unwrap()).is_ok());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn failure_to_record_a_state_selection_is_reported() {
     let base = scratch_dir("state-selection-error");
     put(&base.join("crew"), "blocks state directory creation");
