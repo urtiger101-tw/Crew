@@ -16,16 +16,14 @@ A cross-platform terminal multiplexer written in Rust, inspired by tmux and herd
   `crew guide`、`crew doctor agents`：給代理的說明與環境檢查。見 [Agent assist](docs/agent-assist.md)。
 - For agents: JSON 指令、事件、收件匣與錯誤格式見 [docs/agent-quick-reference.md](docs/agent-quick-reference.md)。
 
-## Crew 0.6.0
+## Crew 0.7.0
 
-[下載 Windows 版本](https://github.com/urtiger101-tw/Crew/releases/tag/v0.6.0)：
-新增明確代理續接、工具列分隔線與 F1 切換、daemon 診斷、Windows 圖片貼上、
-agentcmd 外掛與持久化代理收件匣。`crew` 是唯一的執行檔名稱。
-本次採本機乾淨建置，hosted CI 未執行，CI／Release workflows 維持停用。
-Claude Code 輸入區中文缺字／重疊（U1）列為已知問題，IME 即時組字未驗證；
-U4 submit 與 U5 狀態語意整合延後。附 portable ZIP 與 unsigned installer；
-完整安裝生命週期仍受既有 Windows App Control 阻擋，不能宣稱已完成驗收。
-詳細範圍見 [0.6.0 發行說明](docs/releases/v0.6.0.md)。
+[下載 Windows 版本](https://github.com/urtiger101-tw/Crew/releases/tag/v0.7.0)：
+新增給終端代理用的 `crew guide`、`crew doctor agents`、`crew clip`、`crew attention`，
+五種 tmux 版面預設、代理等待時的自動聚焦、`crew orchestrator`／`crew workflow`、
+側欄系統狀態、合併複製（`Y`）與 pane 對調／分頁拖曳。`crew api schema` 公開錯誤碼表。
+本次採本機乾淨 Windows 建置，hosted CI 未執行；Linux／macOS 未執行原生驗證。
+詳細範圍見 [0.7.0 發行說明](docs/releases/v0.7.0.md)。
 
 ## Agent 自動化（開發版）
 

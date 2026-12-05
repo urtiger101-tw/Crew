@@ -41,7 +41,7 @@ reply   : {"id": ..., "result": ...}   or   {"id": ..., "error": {"code": "...",
 
 ```text
 -> {"id":1,"method":"ping"}
-<- {"id":1,"result":{"bridge":true,"version":"0.6.0"}}
+<- {"id":1,"result":{"bridge":true,"version":"0.7.0"}}
 -> {"id":"s","method":"api.schema"}
 <- {"id":"s","result":{"protocol":"crew-json-lines-v1","methods":["api.snapshot", "..."],"local_methods":["ping","api.schema"],...}}
 ```

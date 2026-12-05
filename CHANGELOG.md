@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.7.0 — Agent assist, layouts and orchestration (2026-12-05)
+
+- Add `crew orchestrator plan|run|status` and `crew workflow plan|advance|run`
+  (DAG agent scheduling, model router, PR review workflow; never merges or pushes),
+  offline task contracts, a split sidebar with cached system status, joined copy
+  (`Y`, `copy-join`), pane swap and tab drag without replacing processes, Aurora
+  colors in the compact layout, and Windows panes without the PowerShell banner.
+
 - Agent assist commands for terminal agents (claude, codex, agy, sigma, ...):
   `crew guide [AGENT]` prints the commands an agent should run (report blocked
   before asking, read clips); `crew doctor agents` checks crew on PATH, the
