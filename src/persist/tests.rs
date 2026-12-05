@@ -313,6 +313,59 @@ fn write_atomic_replaces_existing_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn write_atomic_preserves_the_neighbor_with_the_old_staging_name() {
+    let dir = scratch_dir("atomic-neighbor");
+    let path = dir.join("state.json");
+    let neighbor = with_suffix(&path, ".tmp");
+    fs::write(&neighbor, "other state").unwrap();
+    write_atomic(&path, "new snapshot").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new snapshot");
+    assert_eq!(fs::read_to_string(&neighbor).unwrap(), "other state");
+    assert_eq!(names_in(&dir), ["state.json", "state.json.tmp"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn write_atomic_cleans_its_temp_file_when_replacement_fails() {
+    let dir = scratch_dir("atomic-failed-replacement");
+    let path = dir.join("state.json");
+    fs::create_dir(&path).unwrap();
+    let existing = path.join("keep");
+    fs::write(&existing, "existing data").unwrap();
+    assert!(write_atomic(&path, "unsaved snapshot").is_err());
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "existing data");
+    assert_eq!(names_in(&dir), ["state.json"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn write_atomic_concurrent_replacements_leave_one_complete_snapshot() {
+    let dir = scratch_dir("atomic-concurrent");
+    let path = dir.join("state.json");
+    let snapshots: Vec<_> = (0..4)
+        .map(|writer| {
+            let mut snap = sample();
+            snap.sessions[0].name = format!("writer-{writer}");
+            serialize(&snap).unwrap()
+        })
+        .collect();
+    let start = std::sync::Barrier::new(snapshots.len());
+    std::thread::scope(|scope| {
+        for payload in &snapshots {
+            let path = &path;
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                write_atomic(path, payload).unwrap();
+            });
+        }
+    });
+    assert!(snapshots.contains(&fs::read_to_string(&path).unwrap()));
+    assert_eq!(names_in(&dir), ["state.json"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // M3: the state file is read as bytes; anything that is not a valid snapshot is an error.
 
 #[test]

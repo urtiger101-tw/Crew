@@ -14,11 +14,12 @@ use crate::server::{Session, Shared, State, Window};
 pub(crate) use resume::quote_resume;
 use snapshot::{LeafSnap, SessionSnap};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Same minimum sizes as `State::new_session`.
@@ -591,18 +592,38 @@ fn apply_leaf(st: &mut State, id: usize, leaf: &LeafSnap, names: &mut HashSet<St
     });
 }
 
-/// Write to `<path>.tmp`, fsync it, then rename over `path`.
+/// Sync a new sibling file before replacing the snapshot.
 fn write_atomic(path: &Path, data: &str) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "state path has no parent"))?;
+    fs::create_dir_all(dir)?;
+    let (temp, mut file) = loop {
+        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".crew-state-write-{}-{serial}.tmp", std::process::id());
+        if path
+            .file_name()
+            .is_some_and(|target| target.eq_ignore_ascii_case(OsStr::new(&name)))
+        {
+            continue;
+        }
+        let temp = dir.join(name);
+        match fs::File::create_new(&temp) {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let staged = file
+        .write_all(data.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let replaced = staged.and_then(|()| fs::rename(&temp, path));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&temp);
     }
-    let tmp = with_suffix(path, ".tmp");
-    {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(data.as_bytes())?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, path)
+    replaced
 }
 
 /// Move an invalid snapshot to `<path>.bad`. Returns the error message to report.

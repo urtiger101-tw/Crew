@@ -52,6 +52,8 @@
 - Move local client connection handling into its own server module.
 - Release the state lock while writing routine one-shot replies. A command
   closing the final session sends its reply before daemon exit.
+- Use a separate staging file for each layout snapshot and remove it if the
+  save fails.
 
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
