@@ -59,6 +59,8 @@
 - Allow graceful stop where there is no default layout state directory and no
   explicit state path is configured.
 
+- Coalesce pending redraw notifications during bursts of pane output.
+
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
 - Add the studio theme, native Windows clipboard image paste, UTF-8 pane console
