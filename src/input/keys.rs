@@ -437,24 +437,6 @@ fn scrolled(off: usize, code: KeyCode, max: usize) -> Option<usize> {
     })
 }
 
-/// Whether a Ctrl+Alt chord is really AltGr typing a character: Windows reports AltGr as
-/// Ctrl+Alt with the produced character (`@`, `{`, `\`, `ł` on European layouts), while a
-/// real Ctrl+Alt chord comes with an ASCII letter or digit.
-fn altgr_char(k: &KeyEvent) -> Option<char> {
-    let chord = KeyModifiers::CONTROL | KeyModifiers::ALT;
-    match k.code {
-        KeyCode::Char(c)
-            if k.modifiers.contains(chord)
-                && !c.is_ascii_alphanumeric()
-                && !c.is_control()
-                && c != ' ' =>
-        {
-            Some(c)
-        }
-        _ => None,
-    }
-}
-
 /// Editing of a prompt line (UX-09). `buf` with the cursor at char index `cur`; returns the new
 /// buffer and cursor, or `None` when the key is not an editing key. Ctrl-k/Ctrl-u/Ctrl-w
 /// follow readline (kill to end, to start, previous word); Ctrl/Alt+Left/Right move by word,
@@ -463,12 +445,6 @@ pub(crate) fn line_edit(buf: &str, cur: usize, k: &KeyEvent) -> Option<(String, 
     let chars: Vec<char> = buf.chars().collect();
     let len = chars.len();
     let cur = cur.min(len);
-    if let Some(c) = altgr_char(k) {
-        let mut v = chars[..cur].to_vec();
-        v.push(c);
-        v.extend_from_slice(&chars[cur..]);
-        return Some((v.into_iter().collect(), cur + 1));
-    }
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     if k.modifiers.contains(KeyModifiers::ALT) {
         if ctrl {
@@ -684,30 +660,23 @@ mod tests {
     }
 
     #[test]
-    fn altgr_characters_are_typed_but_ctrl_alt_letters_are_not() {
-        let altgr = |c| key(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
-        // German/French/Polish layouts: AltGr+Q = @, AltGr+7 = {, AltGr+L = ł
-        assert_eq!(edit("ab", 1, altgr('@')), ("a@b".into(), 2));
-        assert_eq!(edit("", 0, altgr('{')), ("{".into(), 1));
-        assert_eq!(edit("", 0, altgr('\\')), ("\\".into(), 1));
-        assert_eq!(edit("x", 1, altgr('ł')), ("xł".into(), 2));
+    fn ctrl_alt_chords_are_never_text() {
+        // Windows fills in the unmodified character for a Ctrl+Alt chord on a key that types
+        // nothing (Ctrl+Alt+; arrives as `;`), which cannot be told apart from AltGr here, so
+        // the prompt leaves every Ctrl+Alt chord alone, as before.
+        let chord = |c| key(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        for c in [
+            ';', ',', '.', '/', '[', '\'', '-', '=', '@', '{', '\\', 'ł', 'a', '7', ' ',
+        ] {
+            assert!(line_edit("marker", 6, &chord(c)).is_none(), "{c:?}");
+        }
         let shifted = key(
             KeyCode::Char('|'),
             KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
         );
-        assert_eq!(edit("", 0, shifted), ("|".into(), 1));
-        // a real Ctrl+Alt chord on a letter or digit is not text
-        assert!(line_edit("ab", 1, &altgr('a')).is_none());
-        assert!(line_edit("ab", 1, &altgr('7')).is_none());
-        assert!(line_edit("ab", 1, &altgr(' ')).is_none());
-        assert!(
-            line_edit(
-                "ab",
-                1,
-                &key(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::ALT)
-            )
-            .is_none()
-        );
+        assert!(line_edit("marker", 6, &shifted).is_none());
+        let left = key(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::ALT);
+        assert!(line_edit("ab", 1, &left).is_none());
         // plain Alt+symbol is still not an editing key
         assert!(line_edit("ab", 1, &key(KeyCode::Char('@'), KeyModifiers::ALT)).is_none());
     }
