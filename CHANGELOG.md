@@ -49,6 +49,8 @@
   (`\\?\D:\...` becomes `D:\...`, `\\?\UNC\...` becomes `\\...`).
   Display uses the same form; native paths for process/file I/O are retained.
 
+- Move local client connection handling into its own server module.
+
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
 - Add the studio theme, native Windows clipboard image paste, UTF-8 pane console
