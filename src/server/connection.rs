@@ -214,19 +214,25 @@ fn serve(shared: &Shared, cid: usize, mut r: impl Read, mut w: impl Write + Send
             let _ = write_msg(&mut w, &ServerMsg::Text(String::new()));
             std::process::exit(0);
         }
+        Command::Api(crate::api::Request::ServerStop) => {
+            // Keep the saved layout consistent with the state being shut down.
+            let mut st = crate::api::lock(shared);
+            let reply = crate::api::prepare_server_stop(&st);
+            if reply.is_err() {
+                drop(st);
+                let _ = write_msg(&mut w, &ServerMsg::Api(reply));
+                return;
+            }
+            let _ = write_msg(&mut w, &ServerMsg::Api(reply));
+            while !st.sessions.is_empty() {
+                st.kill_session(0);
+            }
+            std::process::exit(0);
+        }
         Command::Api(req) => {
-            let stop = matches!(req, crate::api::Request::ServerStop);
             // handlers lock `shared` themselves so waits can release it between polls
             let reply = crate::api::handle(shared, req);
             let _ = write_msg(&mut w, &ServerMsg::Api(reply));
-            if stop {
-                // the state file was saved by the handler; pane processes do not survive
-                let mut st = crate::api::lock(shared);
-                while !st.sessions.is_empty() {
-                    st.kill_session(0);
-                }
-                std::process::exit(0);
-            }
         }
         Command::Run { line } => {
             let parsed = commands::parse(&line);

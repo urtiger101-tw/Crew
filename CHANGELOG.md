@@ -54,6 +54,8 @@
   closing the final session sends its reply before daemon exit.
 - Use a separate staging file for each layout snapshot and remove it if the
   save fails.
+- Keep the server and its panes running if `crew server stop` cannot save
+  the layout. The request reports the error so it can be retried.
 
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 

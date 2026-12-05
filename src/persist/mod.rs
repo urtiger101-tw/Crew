@@ -11,6 +11,7 @@ mod tests;
 use crate::api::{AgentInfo, Status};
 use crate::ipc;
 use crate::server::{Session, Shared, State, Window};
+use anyhow::Context;
 pub(crate) use resume::quote_resume;
 use snapshot::{LeafSnap, SessionSnap};
 use std::collections::HashSet;
@@ -28,41 +29,38 @@ const MIN_ROWS: u16 = 3;
 
 /// Path of the state file: `$CREW_STATE`, else a per-socket file in the local data dir.
 pub(crate) fn state_path() -> Option<PathBuf> {
-    if let Some(p) = crate::brand::env_os("STATE").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    let file = state_file_name(&ipc::base_name());
-    let legacy = legacy_state_file_name();
-    resolve_state_path(
-        &dirs::data_local_dir()?,
-        &file,
-        legacy.as_deref(),
-        &legacy_socket_live,
-    )
+    selected_state_path().unwrap_or_else(|e| {
+        // Do not clear/quarantine a selected file if its selection cannot be recorded.
+        crate::log!("state path selection failed; state files left unchanged: {e}");
+        None
+    })
 }
 
-/// The writable state file for the default socket, or `None` when this server must not read or
-/// write any state because a live older server owns the layout. Every write path takes this
-/// result, so `None` turns load, autosave, save-on-stop and clear into no-ops.
+fn selected_state_path() -> io::Result<Option<PathBuf>> {
+    if let Some(p) = crate::brand::env_os("STATE").filter(|p| !p.is_empty()) {
+        return Ok(Some(PathBuf::from(p)));
+    }
+    let base = dirs::data_local_dir().ok_or_else(|| {
+        io::Error::new(ErrorKind::NotFound, "local data directory is unavailable")
+    })?;
+    let file = state_file_name(&ipc::base_name());
+    let legacy = legacy_state_file_name();
+    resolve_state_path(&base, &file, legacy.as_deref(), &legacy_socket_live)
+}
+
+/// `None` means a live older server owns the legacy layout. A selection error is
+/// distinct from deferral so an explicit stop can report that saving failed.
 fn resolve_state_path(
     base: &Path,
     file: &str,
     legacy: Option<&str>,
     legacy_live: &dyn Fn() -> bool,
-) -> Option<PathBuf> {
-    match default_state_path(base, file, legacy, legacy_live) {
-        Ok(selection) => {
-            if selection == Selection::Deferred {
-                log_deferred_once();
-            }
-            selection.writable_path()
-        }
-        Err(e) => {
-            // Do not clear/quarantine a selected file if its selection cannot be recorded.
-            crate::log!("state path selection failed; state files left unchanged: {e}");
-            None
-        }
+) -> io::Result<Option<PathBuf>> {
+    let selection = default_state_path(base, file, legacy, legacy_live)?;
+    if selection == Selection::Deferred {
+        log_deferred_once();
     }
+    Ok(selection.writable_path())
 }
 
 /// Logged once per process when this server defers to a live older server.
@@ -339,25 +337,27 @@ fn autosave_at(path: Option<&Path>, st: &State, last: &mut Option<String>) {
     }
 }
 
-/// Write the current snapshot immediately (used by `server stop`).
-pub fn save_now(st: &State) {
-    save_now_at(state_path().as_deref(), st);
+/// Write the current snapshot before graceful stop.
+pub fn save_now(st: &State) -> anyhow::Result<()> {
+    if st.sessions.is_empty() {
+        return Ok(());
+    }
+    let path = selected_state_path().context("selecting the layout state file")?;
+    save_now_at(path.as_deref(), st)
 }
 
-/// `save_now` with its path already resolved. `None` means no state may be written.
-fn save_now_at(path: Option<&Path>, st: &State) {
+/// A deferred selection has no path and leaves the layout owned by the older server.
+fn save_now_at(path: Option<&Path>, st: &State) -> anyhow::Result<()> {
+    let Some(path) = path else { return Ok(()) };
     let snap = snapshot::current_snapshot(st);
     if snap.sessions.is_empty() {
-        return;
+        return Ok(());
     }
-    let Some(path) = path else { return };
-    match snapshot::serialize(&snap)
-        .map_err(|e| e.to_string())
-        .and_then(|j| write_atomic(path, &j).map_err(|e| e.to_string()))
-    {
-        Ok(()) => crate::log!("state saved to {}", path.display()),
-        Err(e) => crate::log!("save_now: {} failed: {e}", path.display()),
-    }
+    let json = snapshot::serialize(&snap).context("serializing the layout snapshot")?;
+    write_atomic(path, &json)
+        .with_context(|| format!("saving layout snapshot to {}", path.display()))?;
+    crate::log!("state saved to {}", path.display());
+    Ok(())
 }
 
 /// Delete the state file (used by `kill-server`).

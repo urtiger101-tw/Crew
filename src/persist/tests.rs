@@ -1096,12 +1096,12 @@ fn deferred_resolution_makes_save_autosave_clear_and_restore_write_nothing() {
     let base = scratch_dir("legacy-socket-api-deferred");
     let crew_legacy = base.join("crew").join(LEGACY_SOCKET_FILE);
     put(&crew_legacy, "live legacy sessions");
-    let path = resolve_state_path(&base, NEW_SOCKET_FILE, Some(LEGACY_SOCKET_FILE), &live);
+    let path = resolve_state_path(&base, NEW_SOCKET_FILE, Some(LEGACY_SOCKET_FILE), &live).unwrap();
     assert_eq!(path, None, "a deferred selection resolves to no state path");
     let st = one_session_state();
     let mut last = None;
     autosave_at(path.as_deref(), &st, &mut last);
-    save_now_at(path.as_deref(), &st);
+    save_now_at(path.as_deref(), &st).unwrap();
     clear_at(path.as_deref());
     let shared: Shared = Arc::new(Mutex::new(crate::server::test_state()));
     assert_eq!(restore_from(path.as_deref(), &shared), Ok(0));
@@ -1121,6 +1121,18 @@ fn deferred_resolution_makes_save_autosave_clear_and_restore_write_nothing() {
 }
 
 #[test]
+fn failure_to_record_a_state_selection_is_reported() {
+    let base = scratch_dir("state-selection-error");
+    put(&base.join("crew"), "blocks state directory creation");
+    assert!(resolve_state_path(&base, NEW_SOCKET_FILE, None, &never_live).is_err());
+    assert_eq!(
+        fs::read_to_string(base.join("crew")).unwrap(),
+        "blocks state directory creation"
+    );
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn the_same_write_paths_do_write_when_a_state_file_is_selected() {
     let base = scratch_dir("legacy-socket-api-control");
     let path = base.join("state.json");
@@ -1129,7 +1141,7 @@ fn the_same_write_paths_do_write_when_a_state_file_is_selected() {
     autosave_at(Some(path.as_path()), &st, &mut last);
     assert!(path.exists(), "autosave writes a selected file");
     fs::remove_file(&path).unwrap();
-    save_now_at(Some(path.as_path()), &st);
+    save_now_at(Some(path.as_path()), &st).unwrap();
     assert!(path.exists(), "save_now writes a selected file");
     clear_at(Some(path.as_path()));
     assert!(!path.exists(), "clear removes a selected file");
