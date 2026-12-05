@@ -135,7 +135,30 @@ const REGISTRY: &[Descriptor] = &[
         id: "cline",
         commands: &["cline"],
     },
+    Descriptor {
+        id: "sigma",
+        commands: &["sigma"],
+    },
 ];
+
+/// Each known agent with the first matching executable on PATH (a file check only).
+pub(crate) fn agents_on_path() -> Vec<(&'static str, Option<PathBuf>)> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    REGISTRY
+        .iter()
+        .map(|d| {
+            let found = d.commands.iter().find_map(|c| find_executable(c, &dirs));
+            (d.id, found)
+        })
+        .collect()
+}
+
+/// The first executable named `command` on PATH (Windows also tries .exe/.cmd/.bat/.com).
+pub(crate) fn which(command: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    find_executable(command, &std::env::split_paths(&path).collect::<Vec<_>>())
+}
 
 #[derive(Debug, PartialEq)]
 enum Action {

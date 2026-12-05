@@ -148,6 +148,8 @@ fn kind(name: &str) -> Option<&'static str> {
         "maki" => Some("maki"),
         "muse" => Some("muse"),
         "aider" => Some("aider"),
+        "agy" => Some("agy"),
+        "sigma" => Some("sigma"),
         _ => None,
     }
 }
