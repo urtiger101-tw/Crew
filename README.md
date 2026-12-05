@@ -11,6 +11,9 @@ A cross-platform terminal multiplexer written in Rust, inspired by tmux and herd
 - `crew keys`：顯示快捷鍵 / show key bindings.
 - `crew doctor`：檢查 daemon 版本與顏色環境 / check the daemon version and color environment.
 - `crew --help`：列出指令與用法 / list commands and usage.
+- `crew attention`：哪個窗格的代理在等你回應 / which agent waits for your reply；
+  `crew clip`：管理貼上的圖片路徑與文字 / pasted image paths and text；
+  `crew guide`、`crew doctor agents`：給代理的說明與環境檢查。見 [Agent assist](docs/agent-assist.md)。
 - For agents: JSON 指令、事件、收件匣與錯誤格式見 [docs/agent-quick-reference.md](docs/agent-quick-reference.md)。
 
 ## Crew 0.6.0

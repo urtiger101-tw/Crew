@@ -3,7 +3,8 @@ use crate::api::{Reply, Request};
 use serde_json::{Value, json};
 
 pub const HELP: &str =
-    "crew doctor [--json]  Show daemon version, start time and color environment hazards";
+    "crew doctor [--json]  Show daemon version, start time and color environment hazards
+crew doctor agents [--json]  Check what terminal agents need: crew on PATH, pane, daemon, clips";
 
 pub fn snapshot() -> Value {
     let hazards: Vec<_> = ["NO_COLOR", "TERM", "CLICOLOR", "FORCE_COLOR"]

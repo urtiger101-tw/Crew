@@ -175,6 +175,12 @@ pub enum Request {
         pane: usize,
         keys: Vec<String>,
     },
+    /// Paste without Enter: bracketed when the pane enabled it; multi-line text is refused
+    /// otherwise, because each newline would act as Enter (`crew clip paste`).
+    PanePaste {
+        pane: usize,
+        text: String,
+    },
     PaneRun {
         pane: usize,
         command: String,

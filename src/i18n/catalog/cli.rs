@@ -19,6 +19,10 @@ USAGE:
   crew kill-server           kill the server and all sessions
   crew keys                  show default key bindings
   crew doctor [--json]       check the running daemon: version, colors
+  crew doctor agents [--json]  check what terminal agents need: PATH, pane, daemon, clips
+  crew guide [AGENT]         commands an agent (claude, codex, agy, sigma, ...) should run
+  crew clip add|list|show|path|paste|rm  keep pasted image paths and copied text
+  crew attention [--watch]   which pane's agent waits for your reply; `focus` jumps there
   crew capture-pane -p [-t S] print the active pane of a session
   crew send-keys [-t S] KEYS  type text / keys (Enter, C-c, ...) into it
   crew source-file [PATH]    reload config in the running server
@@ -47,6 +51,10 @@ Config: $CREW_CONFIG or <config_dir>/crew/config.toml"#,
   crew kill-server           關閉伺服器與所有工作階段
   crew keys                  顯示預設按鍵
   crew doctor [--json]       檢查執行中的 daemon：版本、色彩
+  crew doctor agents [--json]  檢查終端代理所需：PATH、窗格、daemon、剪貼區
+  crew guide [AGENT]         代理（claude、codex、agy、sigma 等）應執行的指令
+  crew clip add|list|show|path|paste|rm  保存貼上的圖片路徑與複製的文字
+  crew attention [--watch]   哪個窗格的代理在等你回應；`focus` 直接跳過去
   crew capture-pane -p [-t S] 印出工作階段的使用中窗格
   crew send-keys [-t S] KEYS  將文字或按鍵（Enter、C-c 等）輸入到窗格
   crew source-file [PATH]    在執行中的伺服器重新載入設定
