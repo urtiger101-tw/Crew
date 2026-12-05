@@ -770,3 +770,5 @@ mod tests {
 
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod sweep_tests;
