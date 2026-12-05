@@ -153,6 +153,8 @@ server fails with `server_restarted`; a cursor ahead of the server fails with
 
 ## 6. Where to read next
 
+- [docs/agent-assist.md](../docs/agent-assist.md): `crew guide`, `crew doctor agents`, `crew clip`
+  (pasted image paths and text) and `crew attention` (which pane waits for the user).
 - [docs/inbox.md](../docs/inbox.md): durable peer messages (`peer list`, `msg`).
 - [docs/automation.md](../docs/automation.md): automation recipes, snapshots and layout details.
 - [skills/crew/SKILL.md](../skills/crew/SKILL.md): pane orchestration for agents.

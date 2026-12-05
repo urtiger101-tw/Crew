@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Agent assist commands for terminal agents (claude, codex, agy, sigma, ...):
+  `crew guide [AGENT]` prints the commands an agent should run (report blocked
+  before asking, read clips); `crew doctor agents` checks crew on PATH, the
+  pane, the daemon (never started), the clip store and agent CLIs on PATH;
+  `crew clip add|list|show|path|paste|rm` keeps pasted image paths (quotes,
+  `file://` URLs, one per line, optional private copy), copied text and
+  Windows clipboard images; `crew attention [--check|--watch|focus]` lists
+  which pane's agent waits for the user and jumps there. New error code
+  `clip_error`. `agy` and `sigma` join process detection, and `sigma` joins
+  `crew integration doctor`. See [docs/agent-assist.md](docs/agent-assist.md).
 - Human-first CLI errors: an unknown command prints one error line, a
   `Did you mean '...'?` hint when a command is close, and a pointer to
   `crew --help` instead of dumping the full help. `crew doctor` is listed in
