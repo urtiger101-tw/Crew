@@ -13,6 +13,7 @@ macro_rules! log {
 
 mod agent_detection;
 mod api;
+mod assist;
 pub mod automation;
 mod brand;
 mod bridge;
@@ -204,7 +205,24 @@ pub fn run() {
             Err(e) => Err(e),
         },
         "server" if args.len() == 1 => server::run(),
+        "doctor" if args.get(1).is_some_and(|s| s == "agents") => {
+            match assist::doctor::run(&args[2..]) {
+                Ok(code) => std::process::exit(code),
+                Err(e) => Err(e),
+            }
+        }
         "doctor" => doctor::run(&args[1..]),
+        "clip" | "attention" | "guide" => {
+            let run = match sub {
+                "clip" => assist::clip::run,
+                "attention" => assist::attention::run,
+                _ => assist::guide::run,
+            };
+            match run(&args[1..]) {
+                Ok(code) => std::process::exit(code),
+                Err(e) => Err(e),
+            }
+        }
         "orchestrator" => automation::orchestrator::run(&args[1..]),
         "workflow" => automation::workflow::run(&args[1..]),
         "task" => std::process::exit(task_contract::run(&args[1..])),
@@ -312,6 +330,7 @@ pub fn run() {
             );
             println!("\n{}", remote::HELP);
             println!("\n{}", automation::HELP);
+            println!("\n{}", assist::HELP);
             Ok(())
         }
         _ => {

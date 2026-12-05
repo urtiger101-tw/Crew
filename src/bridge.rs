@@ -111,6 +111,10 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         "busy",
         "the bridge has too many pending requests; retry later",
     ),
+    (
+        "clip_error",
+        "a crew clip command failed: missing file or clip store I/O",
+    ),
     ("git_failed", "a git command failed"),
     ("git_not_found", "git is not installed or not on PATH"),
     ("internal", "unexpected internal error"),
