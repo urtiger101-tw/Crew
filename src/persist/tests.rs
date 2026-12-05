@@ -313,6 +313,59 @@ fn write_atomic_replaces_existing_file() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn write_atomic_preserves_the_neighbor_with_the_old_staging_name() {
+    let dir = scratch_dir("atomic-neighbor");
+    let path = dir.join("state.json");
+    let neighbor = with_suffix(&path, ".tmp");
+    fs::write(&neighbor, "other state").unwrap();
+    write_atomic(&path, "new snapshot").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new snapshot");
+    assert_eq!(fs::read_to_string(&neighbor).unwrap(), "other state");
+    assert_eq!(names_in(&dir), ["state.json", "state.json.tmp"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn write_atomic_cleans_its_temp_file_when_replacement_fails() {
+    let dir = scratch_dir("atomic-failed-replacement");
+    let path = dir.join("state.json");
+    fs::create_dir(&path).unwrap();
+    let existing = path.join("keep");
+    fs::write(&existing, "existing data").unwrap();
+    assert!(write_atomic(&path, "unsaved snapshot").is_err());
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "existing data");
+    assert_eq!(names_in(&dir), ["state.json"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn write_atomic_concurrent_replacements_leave_one_complete_snapshot() {
+    let dir = scratch_dir("atomic-concurrent");
+    let path = dir.join("state.json");
+    let snapshots: Vec<_> = (0..4)
+        .map(|writer| {
+            let mut snap = sample();
+            snap.sessions[0].name = format!("writer-{writer}");
+            serialize(&snap).unwrap()
+        })
+        .collect();
+    let start = std::sync::Barrier::new(snapshots.len());
+    std::thread::scope(|scope| {
+        for payload in &snapshots {
+            let path = &path;
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                write_atomic(path, payload).unwrap();
+            });
+        }
+    });
+    assert!(snapshots.contains(&fs::read_to_string(&path).unwrap()));
+    assert_eq!(names_in(&dir), ["state.json"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // M3: the state file is read as bytes; anything that is not a valid snapshot is an error.
 
 #[test]
@@ -1043,12 +1096,12 @@ fn deferred_resolution_makes_save_autosave_clear_and_restore_write_nothing() {
     let base = scratch_dir("legacy-socket-api-deferred");
     let crew_legacy = base.join("crew").join(LEGACY_SOCKET_FILE);
     put(&crew_legacy, "live legacy sessions");
-    let path = resolve_state_path(&base, NEW_SOCKET_FILE, Some(LEGACY_SOCKET_FILE), &live);
+    let path = resolve_state_path(&base, NEW_SOCKET_FILE, Some(LEGACY_SOCKET_FILE), &live).unwrap();
     assert_eq!(path, None, "a deferred selection resolves to no state path");
     let st = one_session_state();
     let mut last = None;
     autosave_at(path.as_deref(), &st, &mut last);
-    save_now_at(path.as_deref(), &st);
+    save_now_at(path.as_deref(), &st).unwrap();
     clear_at(path.as_deref());
     let shared: Shared = Arc::new(Mutex::new(crate::server::test_state()));
     assert_eq!(restore_from(path.as_deref(), &shared), Ok(0));
@@ -1068,6 +1121,42 @@ fn deferred_resolution_makes_save_autosave_clear_and_restore_write_nothing() {
 }
 
 #[test]
+fn save_on_stop_allows_an_unconfigured_snapshot_when_the_default_directory_is_unavailable() {
+    let st = one_session_state();
+    for state_override in [None, Some(OsString::new())] {
+        let selected = select_state_path(state_override, || None).unwrap();
+        assert_eq!(selected, None);
+        save_now_at(selected.as_deref(), &st).unwrap();
+    }
+}
+
+#[test]
+fn save_on_stop_still_writes_an_explicit_snapshot_without_a_default_directory() {
+    let base = scratch_dir("state-override-without-default");
+    let path = base.join("explicit.json");
+    let selected = select_state_path(Some(path.clone().into_os_string()), || {
+        panic!("an explicit state path should not query the default directory")
+    })
+    .unwrap();
+    assert_eq!(selected.as_deref(), Some(path.as_path()));
+    save_now_at(selected.as_deref(), &one_session_state()).unwrap();
+    assert!(decode_snapshot(&fs::read(&path).unwrap()).is_ok());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn failure_to_record_a_state_selection_is_reported() {
+    let base = scratch_dir("state-selection-error");
+    put(&base.join("crew"), "blocks state directory creation");
+    assert!(resolve_state_path(&base, NEW_SOCKET_FILE, None, &never_live).is_err());
+    assert_eq!(
+        fs::read_to_string(base.join("crew")).unwrap(),
+        "blocks state directory creation"
+    );
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn the_same_write_paths_do_write_when_a_state_file_is_selected() {
     let base = scratch_dir("legacy-socket-api-control");
     let path = base.join("state.json");
@@ -1076,7 +1165,7 @@ fn the_same_write_paths_do_write_when_a_state_file_is_selected() {
     autosave_at(Some(path.as_path()), &st, &mut last);
     assert!(path.exists(), "autosave writes a selected file");
     fs::remove_file(&path).unwrap();
-    save_now_at(Some(path.as_path()), &st);
+    save_now_at(Some(path.as_path()), &st).unwrap();
     assert!(path.exists(), "save_now writes a selected file");
     clear_at(Some(path.as_path()));
     assert!(!path.exists(), "clear removes a selected file");

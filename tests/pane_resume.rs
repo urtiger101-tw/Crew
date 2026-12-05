@@ -34,7 +34,10 @@ shell = "powershell.exe -NoLogo -NoProfile -NoExit -Command \"function global:pr
             "version": 1,
             "sessions": [{
                 "id": 1, "name": "main", "cwd": root,
-                "env": {"CREW_TEST_RESUME_LOG": root.join("resume.log")},
+                "env": {
+                    "CREW_TEST_RESUME_LOG": root.join("resume.log"),
+                    "CREW_TEST_RESUME_SIGNAL": "crew-resume-test-finished"
+                },
                 "cols": 100, "rows": 24, "sidebar": true, "active_window": 0,
                 "windows": [{"id": 1, "name": "powershell", "manual_name": false,
                     "zoomed": false, "active": 0,
@@ -187,7 +190,7 @@ fn restored_agent_waits_for_explicit_resume_and_repeated_requests_execute_once()
         "powershell.exe".into(),
         "-NoProfile".into(),
         "-Command".into(),
-        "Add-Content -LiteralPath $env:CREW_TEST_RESUME_LOG -Value invoked".into(),
+        "Add-Content -LiteralPath $env:CREW_TEST_RESUME_LOG -Value invoked -ErrorAction Stop; Write-Output $env:CREW_TEST_RESUME_SIGNAL".into(),
     ];
     let server = RestoredServer::new(argv.clone());
     let log = server.root.join("resume.log");
@@ -207,23 +210,19 @@ fn restored_agent_waits_for_explicit_resume_and_repeated_requests_execute_once()
         server.run(&["pane", "resume", "p1"])["result"]["resume_status"],
         "already-requested"
     );
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !log.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "resume command did not run: {}",
-            String::from_utf8_lossy(
-                &server
-                    .command()
-                    .args(["pane", "read", "p1"])
-                    .output()
-                    .unwrap()
-                    .stdout
-            )
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(std::fs::read_to_string(log).unwrap().lines().count(), 1);
+    // Wait for Add-Content to close the log. The marker comes from the environment,
+    // so the command echoed by the shell does not contain its value.
+    let completed = server.run(&[
+        "pane",
+        "wait-output",
+        "p1",
+        "--match",
+        "crew-resume-test-finished",
+        "--timeout",
+        "15000",
+    ]);
+    assert_eq!(completed["result"]["matched"], true);
+    assert_eq!(std::fs::read_to_string(log).unwrap().trim(), "invoked");
     let duplicate = server
         .command()
         .args(["new", "-d", "-s", "main"])

@@ -67,6 +67,16 @@
   (`\\?\D:\...` becomes `D:\...`, `\\?\UNC\...` becomes `\\...`).
   Display uses the same form; native paths for process/file I/O are retained.
 
+- Move local client connection handling into its own server module.
+- Release the state lock while writing routine one-shot replies. A command
+  closing the final session sends its reply before daemon exit.
+- Use a separate staging file for each layout snapshot and remove it if the
+  save fails.
+- Keep the server and its panes running if `crew server stop` cannot save
+  the layout. The request reports the error so it can be retried.
+- Allow graceful stop where there is no default layout state directory and no
+  explicit state path is configured.
+
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
 - Add the studio theme, native Windows clipboard image paste, UTF-8 pane console

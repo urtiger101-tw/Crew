@@ -1,3 +1,4 @@
+use super::connection::{event_may_spawn, handle_client_event, workspace_attach_name};
 use super::{TitleMode, contain_vt, wants_title};
 
 #[test]
@@ -47,12 +48,12 @@ fn ordinary_input_and_key_release_do_not_prepare_plugin_paths() {
     state.clients.insert(1, super::test_client("t"));
     let shared = std::sync::Arc::new(std::sync::Mutex::new(state));
     let before = super::plugin_paths::prepare_count();
-    assert!(super::handle_client_event(
+    assert!(handle_client_event(
         &shared,
         1,
         Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE))
     ));
-    assert!(super::handle_client_event(
+    assert!(handle_client_event(
         &shared,
         1,
         Event::Mouse(MouseEvent {
@@ -66,7 +67,7 @@ fn ordinary_input_and_key_release_do_not_prepare_plugin_paths() {
         let mut state = shared.lock().unwrap();
         state.clients.get_mut(&1).unwrap().prefix = true;
     }
-    assert!(super::handle_client_event(
+    assert!(handle_client_event(
         &shared,
         1,
         Event::Key(KeyEvent::new_with_kind(
@@ -77,7 +78,7 @@ fn ordinary_input_and_key_release_do_not_prepare_plugin_paths() {
     ));
     assert_eq!(super::plugin_paths::prepare_count(), before);
     let state = shared.lock().unwrap();
-    assert!(super::event_may_spawn(
+    assert!(event_may_spawn(
         &state,
         1,
         &Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE))
@@ -99,23 +100,23 @@ fn confirm_binding_prepares_only_when_it_can_immediately_spawn() {
         "confirm-before 'confirm-before new-window'",
     ] {
         state.bindings.insert("n".into(), line.into());
-        assert!(super::event_may_spawn(&state, 1, &event), "{line}");
+        assert!(event_may_spawn(&state, 1, &event), "{line}");
     }
     state
         .bindings
         .insert("n".into(), "confirm-before kill-pane".into());
-    assert!(!super::event_may_spawn(&state, 1, &event));
+    assert!(!event_may_spawn(&state, 1, &event));
     state
         .bindings
         .insert("n".into(), "confirm-before new-window".into());
     state.cfg.confirm_close = true;
-    assert!(!super::event_may_spawn(&state, 1, &event));
+    assert!(!event_may_spawn(&state, 1, &event));
     state.clients.get_mut(&1).unwrap().prompt = Some(super::Prompt::confirm(
         "Create window?".into(),
         "new-window".into(),
     ));
     let yes = Event::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-    assert!(super::event_may_spawn(&state, 1, &yes));
+    assert!(event_may_spawn(&state, 1, &yes));
 }
 
 #[test]
@@ -136,7 +137,7 @@ fn status_chip_click_does_not_prepare_plugin_paths() {
     });
     let shared = std::sync::Arc::new(std::sync::Mutex::new(state));
     let before = super::plugin_paths::prepare_count();
-    assert!(super::handle_client_event(&shared, 1, event));
+    assert!(handle_client_event(&shared, 1, event));
     assert_eq!(super::plugin_paths::prepare_count(), before);
     assert!(shared.lock().unwrap().clients[&1].chooser.is_some());
 }
@@ -158,33 +159,30 @@ fn epoch_attachment_rejects_reused_ids_and_preserves_same_daemon_ids() {
         last_used: std::time::Instant::now(),
     });
     assert_eq!(
-        super::workspace_attach_name(&st, 1, Some(&epoch)).unwrap(),
+        workspace_attach_name(&st, 1, Some(&epoch)).unwrap(),
         "original"
     );
     st.sessions[0].name = "renamed".into();
     assert_eq!(
-        super::workspace_attach_name(&st, 1, Some(&epoch)).unwrap(),
+        workspace_attach_name(&st, 1, Some(&epoch)).unwrap(),
         "renamed"
     );
-    assert!(super::workspace_attach_name(&st, 2, Some(&epoch)).is_err());
+    assert!(workspace_attach_name(&st, 2, Some(&epoch)).is_err());
 
     // A new daemon can have the same ID and name; neither makes an old
     // cached selection valid in the new lifetime.
     st.events = crate::events::Journal::default();
     st.sessions[0].name = "original".into();
     assert_ne!(st.events.epoch(), epoch);
-    let error = super::workspace_attach_name(&st, 1, Some(&epoch)).unwrap_err();
+    let error = workspace_attach_name(&st, 1, Some(&epoch)).unwrap_err();
     assert!(error.to_string().contains("server changed since selection"));
     assert!(st.clients.is_empty());
     assert_eq!(
-        super::workspace_attach_name(&st, 1, Some(st.events.epoch())).unwrap(),
+        workspace_attach_name(&st, 1, Some(st.events.epoch())).unwrap(),
         "original"
     );
     // Explicit legacy ID attachment retains its existing contract.
-    assert_eq!(
-        super::workspace_attach_name(&st, 1, None).unwrap(),
-        "original"
-    );
+    assert_eq!(workspace_attach_name(&st, 1, None).unwrap(), "original");
 }
 
 #[test]

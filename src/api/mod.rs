@@ -417,7 +417,20 @@ pub fn pane_json(st: &State, pid: usize) -> Option<Value> {
     }))
 }
 
-/// Server entry point for every API request. Long waits must not hold the lock.
+/// Prepare the graceful stop reply while the connection handler holds the state lock.
+pub(crate) fn prepare_server_stop(st: &State) -> ApiResult {
+    if st.cfg.persist {
+        crate::persist::save_now(st).map_err(|error| {
+            let message =
+                format!("Crew is still running because it could not save the layout ({error:#})");
+            crate::log!("{message}");
+            ApiError::new("internal", message)
+        })?;
+    }
+    Ok(Reply::Json(json!({ "stopped": true })))
+}
+
+/// Server entry point for API requests. Long waits must not hold the lock.
 pub fn handle(shared: &Shared, req: Request) -> ApiResult {
     match req {
         Request::Workspace(req) => crate::workspace::handle(shared, req),
@@ -437,15 +450,7 @@ pub fn handle(shared: &Shared, req: Request) -> ApiResult {
                 "agents": agents["agents"], "version": env!("CARGO_PKG_VERSION"),
             })))
         }
-        Request::ServerStop => {
-            // keep persisted state so the next server start restores the layout;
-            // the connection handler exits the process after sending this reply
-            let st = lock(shared);
-            if st.cfg.persist {
-                crate::persist::save_now(&st);
-            }
-            Ok(Reply::Json(json!({ "stopped": true })))
-        }
+        Request::ServerStop => prepare_server_stop(&lock(shared)),
         Request::PaneReportAgent { .. }
         | Request::PaneReleaseAgent { .. }
         | Request::AgentList
