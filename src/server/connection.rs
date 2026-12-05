@@ -7,6 +7,8 @@ use crate::render::Frame;
 use anyhow::{Result, anyhow};
 use crossterm::event::{KeyCode, KeyModifiers};
 use interprocess::local_socket::{Stream, prelude::*};
+use std::io::{Read, Write};
+use std::sync::MutexGuard;
 use std::time::Instant;
 
 // The caller must keep this State lock through client registration. A daemon
@@ -108,7 +110,25 @@ pub(super) fn handle_client_event(
 }
 
 pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
-    let (mut r, mut w) = stream.split();
+    let (reader, writer) = stream.split();
+    serve(&shared, cid, reader, writer);
+}
+
+/// If a command just closed the last session, let it acknowledge the close before
+/// the render loop observes the empty server and exits.
+fn write_command_reply(
+    writer: &mut dyn Write,
+    reply: &ServerMsg,
+    st: MutexGuard<'_, State>,
+    had_sessions: bool,
+) {
+    if !had_sessions || !st.sessions.is_empty() {
+        drop(st);
+    }
+    let _ = write_msg(writer, reply);
+}
+
+fn serve(shared: &Shared, cid: usize, mut r: impl Read, mut w: impl Write + Send + 'static) {
     let Ok(ClientMsg::Hello(cmd)) = read_msg::<ClientMsg>(&mut r) else {
         return;
     };
@@ -156,7 +176,7 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
     };
     match cmd {
         Command::List => {
-            let st = crate::api::lock(&shared);
+            let st = crate::api::lock(shared);
             let mut out = String::new();
             for s in &st.sessions {
                 let n = st.clients.values().filter(|c| c.session == s.name).count();
@@ -169,25 +189,23 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
                     if n > 0 { " (attached)" } else { "" }
                 );
             }
+            drop(st);
             let _ = write_msg(&mut w, &ServerMsg::Text(out));
         }
         Command::Kill { session } => {
-            let mut st = crate::api::lock(&shared);
-            match st.sidx(&session) {
+            let mut st = crate::api::lock(shared);
+            let had_sessions = !st.sessions.is_empty();
+            let reply = match st.sidx(&session) {
                 Some(si) => {
                     st.kill_session(si);
-                    let _ = write_msg(&mut w, &ServerMsg::Text(String::new()));
+                    ServerMsg::Text(String::new())
                 }
-                None => {
-                    let _ = write_msg(
-                        &mut w,
-                        &ServerMsg::Error(format!("can't find session: {session}")),
-                    );
-                }
-            }
+                None => ServerMsg::Error(format!("can't find session: {session}")),
+            };
+            write_command_reply(&mut w, &reply, st, had_sessions);
         }
         Command::KillServer => {
-            let mut st = crate::api::lock(&shared);
+            let mut st = crate::api::lock(shared);
             // under the lock so the render tick cannot autosave it back before exit
             crate::persist::clear();
             while !st.sessions.is_empty() {
@@ -199,11 +217,11 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
         Command::Api(req) => {
             let stop = matches!(req, crate::api::Request::ServerStop);
             // handlers lock `shared` themselves so waits can release it between polls
-            let reply = crate::api::handle(&shared, req);
+            let reply = crate::api::handle(shared, req);
             let _ = write_msg(&mut w, &ServerMsg::Api(reply));
             if stop {
                 // the state file was saved by the handler; pane processes do not survive
-                let mut st = crate::api::lock(&shared);
+                let mut st = crate::api::lock(shared);
                 while !st.sessions.is_empty() {
                     st.kill_session(0);
                 }
@@ -215,7 +233,8 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
             let _plugin_paths =
                 matches!(&parsed, Ok(Cmd::SplitWindow { .. } | Cmd::NewWindow { .. }))
                     .then(plugin_paths::prepare);
-            let mut st = crate::api::lock(&shared);
+            let mut st = crate::api::lock(shared);
+            let had_sessions = !st.sessions.is_empty();
             let res = parsed.and_then(|c| match c {
                 Cmd::CapturePane {
                     target,
@@ -234,7 +253,7 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
                 } => {
                     let si = st.target_session(None)?;
                     st.split(
-                        &shared,
+                        shared,
                         si,
                         if horizontal { Dir::H } else { Dir::V },
                         command,
@@ -244,7 +263,7 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
                 }
                 Cmd::NewWindow { name, command } => {
                     let si = st.target_session(None)?;
-                    st.new_window(&shared, si, name, command)
+                    st.new_window(shared, si, name, command)
                         .map(|id| format!("{}\n", crate::api::pane_id_str(id)))
                         .map_err(|e| e.to_string())
                 }
@@ -254,7 +273,7 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
                 Ok(t) => ServerMsg::Text(t),
                 Err(e) => ServerMsg::Error(e),
             };
-            let _ = write_msg(&mut w, &msg);
+            write_command_reply(&mut w, &msg, st, had_sessions);
         }
         Command::Attach {
             session,
@@ -266,7 +285,7 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
             env,
         } => {
             let _plugin_paths = create.then(plugin_paths::prepare);
-            let mut st = crate::api::lock(&shared);
+            let mut st = crate::api::lock(shared);
             let name = match workspace_id {
                 Some(id) => workspace_attach_name(&st, id, expected_epoch.as_deref()),
                 None => match session {
@@ -278,18 +297,20 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
                         .max_by_key(|s| (s.last_used, s.id))
                         .map(|s| s.name.clone())
                         .ok_or_else(|| anyhow!("no sessions")),
-                    n => st.new_session(&shared, n, cols, rows, cwd),
+                    n => st.new_session(shared, n, cols, rows, cwd),
                 },
             };
             let name = match name {
                 Ok(n) => n,
                 Err(e) => {
+                    drop(st);
                     let _ = write_msg(&mut w, &ServerMsg::Error(e.to_string()));
                     return;
                 }
             };
             let si = st.sidx(&name).unwrap();
             if detached {
+                drop(st);
                 let _ = write_msg(&mut w, &ServerMsg::Text(String::new()));
                 return;
             }
@@ -326,23 +347,120 @@ pub(super) fn handle_conn(shared: Shared, cid: usize, stream: Stream) {
             while let Ok(msg) = read_msg::<ClientMsg>(&mut r) {
                 match msg {
                     ClientMsg::Event(ev) => {
-                        if !handle_client_event(&shared, cid, ev) {
+                        if !handle_client_event(shared, cid, ev) {
                             break;
                         }
                     }
                     ClientMsg::Hello(Command::Run { line }) => {
                         // Only local UI notices are accepted on the attached stream.
                         if let Ok(Cmd::DisplayMessage(text)) = commands::parse(&line) {
-                            crate::api::lock(&shared).message(cid, text);
+                            crate::api::lock(shared).message(cid, text);
                         }
                     }
                     ClientMsg::Hello(_) => {}
                 }
             }
-            crate::api::lock(&shared).clients.remove(&cid);
+            crate::api::lock(shared).clients.remove(&cid);
         }
         Command::AttachWorkspace { .. } | Command::AttachWorkspaceEpoch { .. } => {
             unreachable!("workspace attachment was normalized above")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{test_session, test_state};
+    use std::io;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    struct DisconnectedWriter {
+        shared: Shared,
+        attempts: mpsc::Sender<()>,
+        expect_shutdown_guard: bool,
+    }
+
+    impl Write for DisconnectedWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            assert_eq!(
+                self.shared.try_lock().is_err(),
+                self.expect_shutdown_guard,
+                "unexpected server state lock during reply"
+            );
+            self.attempts.send(()).unwrap();
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn check_reply_lock(state: State, cmd: Command, expect_shutdown_guard: bool) {
+        let shared = Arc::new(Mutex::new(state));
+        let mut request = Vec::new();
+        write_msg(&mut request, &ClientMsg::Hello(cmd)).unwrap();
+        let (attempts, receiver) = mpsc::channel();
+        serve(
+            &shared,
+            1,
+            request.as_slice(),
+            DisconnectedWriter {
+                shared: shared.clone(),
+                attempts,
+                expect_shutdown_guard,
+            },
+        );
+        receiver.try_recv().expect("expected a reply write attempt");
+        assert!(shared.lock().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn one_shot_replies_do_not_hold_state_when_the_peer_disconnects() {
+        let attach = |session: &str, detached| Command::Attach {
+            session: Some(session.into()),
+            create: false,
+            cols: 80,
+            rows: 24,
+            cwd: None,
+            detached,
+            env: Default::default(),
+        };
+        for cmd in [
+            Command::List,
+            Command::Kill {
+                session: "live".into(),
+            },
+            Command::Kill {
+                session: "missing".into(),
+            },
+            Command::Run {
+                line: "set status off".into(),
+            },
+            attach("missing", false),
+            attach("live", true),
+        ] {
+            let mut state = test_state();
+            state.sessions.push(test_session("live", 80, 24, 1));
+            state.sessions.push(test_session("other", 80, 24, 2));
+            check_reply_lock(state, cmd, false);
+        }
+    }
+
+    #[test]
+    fn final_session_close_keeps_the_daemon_alive_through_the_reply() {
+        for cmd in [
+            Command::Kill {
+                session: "last".into(),
+            },
+            Command::Run {
+                line: "kill-session -t last".into(),
+            },
+        ] {
+            let mut state = test_state();
+            state.sessions.push(test_session("last", 80, 24, 1));
+            check_reply_lock(state, cmd, true);
         }
     }
 }

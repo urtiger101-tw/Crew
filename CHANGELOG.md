@@ -50,6 +50,8 @@
   Display uses the same form; native paths for process/file I/O are retained.
 
 - Move local client connection handling into its own server module.
+- Release the state lock while writing routine one-shot replies. A command
+  closing the final session sends its reply before daemon exit.
 
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
