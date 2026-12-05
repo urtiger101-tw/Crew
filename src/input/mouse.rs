@@ -940,17 +940,111 @@ mod tests {
     fn toolbar_spans_only_pane_columns_and_hides_when_off() {
         let mut st = toolbar_state(true);
         st.sessions[0].sidebar = true;
-        // Pane area is 92 columns: F1..F10 fit, F11 onward are dropped.
-        assert_eq!(click(&mut st, 68, 0).as_deref(), Some("choose-tree"));
+        // Pane area is 92 columns: spaced labels fit F1..F10, the compact `F1hide` layout
+        // fits F1..F11, so it is used and F12 is dropped.
+        assert_eq!(click(&mut st, 62, 0).as_deref(), Some("choose-tree"));
         assert_eq!(
-            click(&mut st, 76, 0).as_deref(),
+            click(&mut st, 68, 0).as_deref(),
             Some("confirm-before kill-pane")
         );
-        assert_eq!(click(&mut st, 86, 0), None, "overflow marker");
+        assert_eq!(click(&mut st, 76, 0).as_deref(), Some("toggle-sidebar"));
+        assert_eq!(click(&mut st, 86, 0), None, "gap after F11");
+        assert_eq!(click(&mut st, 87, 0), None, "overflow marker");
         assert_eq!(click(&mut st, 100, 0), None, "sidebar column");
         let mut off = toolbar_state(false);
         assert_eq!(click(&mut off, 0, 0), None);
         assert_eq!(click(&mut off, 119, 0), None);
+    }
+
+    /// Row 0 of the frame a client sees, one string per column (`""` for the second half of a
+    /// wide character).
+    fn drawn_toolbar_row(st: &mut State) -> Vec<String> {
+        let (w, h) = (st.sessions[0].cols, st.sessions[0].rows);
+        let mut c = st.clients.remove(&1).expect("client");
+        let ansi = crate::render::render_client(st, &mut c).unwrap_or_default();
+        st.clients.insert(1, c);
+        let mut p = vt100::Parser::new(h, w, 0);
+        p.process(ansi.as_bytes());
+        (0..w)
+            .map(|x| {
+                p.screen()
+                    .cell(0, x)
+                    .map(|c| c.contents().to_string())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_toolbar_click_lands_on_the_button_drawn_there() {
+        use crate::i18n::Lang;
+        use unicode_width::UnicodeWidthStr;
+        for lang in [Lang::En, Lang::ZhTw] {
+            for sidebar in [false, true] {
+                for w in 10u16..=200 {
+                    let what = format!("{lang:?} sidebar={sidebar} w={w}");
+                    let mut st = toolbar_state(true);
+                    st.sessions[0].cols = w;
+                    st.sessions[0].rows = 8;
+                    st.sessions[0].sidebar = sidebar;
+                    if let Some(c) = st.clients.get_mut(&1) {
+                        c.env.lang = Some(lang);
+                    }
+                    let row = drawn_toolbar_row(&mut st);
+                    let hits: Vec<Option<String>> = (0..w).map(|x| click(&mut st, x, 0)).collect();
+                    let mut x = 0usize;
+                    let mut buttons = 0;
+                    while x < hits.len() {
+                        let Some(cmd) = &hits[x] else {
+                            x += 1;
+                            continue;
+                        };
+                        let end = (x..hits.len())
+                            .find(|&e| hits[e].as_ref() != Some(cmd))
+                            .unwrap_or(hits.len());
+                        let text: String = row[x..end].concat();
+                        assert_eq!(text.width(), end - x, "{what}: span {x}..{end} {text:?}");
+                        assert!(!text.ends_with(' '), "{what}: blank after {text:?}");
+                        let n: usize = text[1..]
+                            .chars()
+                            .take_while(char::is_ascii_digit)
+                            .collect::<String>()
+                            .parse()
+                            .unwrap_or_else(|_| panic!("{what}: {text:?} at {x} is not a chip"));
+                        assert!(text.starts_with('F'), "{what}: {text:?}");
+                        assert_eq!(
+                            crate::render::toolbar_command(&st.cfg, n - 1).as_ref(),
+                            Some(cmd),
+                            "{what}: {text:?} at {x}"
+                        );
+                        // the chips around a button are not part of it
+                        assert!(x == 0 || row[x - 1].trim().is_empty(), "{what}: {text:?}");
+                        buttons += 1;
+                        x = end;
+                    }
+                    // every chip drawn on row 0 is clickable
+                    for (x, cell) in row.iter().enumerate() {
+                        let chip = cell == "F"
+                            && row.get(x + 1).is_some_and(|d| {
+                                d.chars().all(|c| c.is_ascii_digit()) && !d.is_empty()
+                            })
+                            && (x == 0 || row[x - 1].trim().is_empty());
+                        if chip && hits[x].is_none() {
+                            // the sidebar draws its own text on row 0; only pane columns count
+                            let area = st.pane_area(&st.sessions[0]);
+                            assert!(
+                                !(area.x..area.x + area.w).contains(&(x as u16)),
+                                "{what}: chip at {x} is not clickable: {:?}",
+                                row.concat()
+                            );
+                        }
+                    }
+                    if w >= 40 {
+                        assert!(buttons > 0, "{what}: no button at all: {:?}", row.concat());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

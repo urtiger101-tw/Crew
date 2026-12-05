@@ -258,7 +258,11 @@ fn crop_path(path: &str, max_width: usize, ellipsis: &str) -> String {
     let suffix_width = max_width.saturating_sub(ellipsis_width);
     let mut suffix = String::new();
     let mut used = 0;
-    for cluster in super::display_clusters(basename).into_iter().rev() {
+    for cluster in super::display_clusters(basename)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
         let width = cluster.width();
         if used + width > suffix_width {
             break;

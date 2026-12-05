@@ -35,6 +35,20 @@
   a drift test keeps its method table in sync with `crew api schema`.
 - Silence a clippy 1.96 false positive (`missing_const_for_thread_local`) on
   already-`const` thread locals.
+- Rendering: an unchanged frame sends nothing, so the 500 ms render tick no
+  longer hides and re-shows the cursor (restarting its blink) on an idle
+  screen. Frames reuse their cell buffers and write text in place: an idle
+  160x50 client dropped from ~23,700 to ~150 heap allocations per frame.
+- Toolbar: when a narrow bar would drop F-key buttons, labels follow their
+  key chip without a space (`F1隱藏 F2新視窗`) if that shows more of them; a
+  28-column zh-TW bar now shows F1-F3 instead of F1-F2. A bar switches only
+  when the compact labels show more buttons (a 92-column bar can go from
+  F1-F10 to F1-F11, moving the click positions); a bar that already shows
+  every button is unchanged.
+- Prompt line: Ctrl/Alt+Left/Right move by word, and Ctrl/Alt+Backspace and
+  Ctrl+Delete / Alt-d delete a word. Ctrl+Backspace deletes a word only where
+  the terminal reports it apart from Backspace; terminals that send it as
+  Ctrl-H delete one character, and Ctrl-W always deletes the previous word.
 
 - Windows: restrict DLL lookup to the application directory and System32 before
   any PTY is created, so a `conpty.dll` on `PATH` or in the current directory

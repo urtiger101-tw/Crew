@@ -439,16 +439,44 @@ fn scrolled(off: usize, code: KeyCode, max: usize) -> Option<usize> {
 
 /// Editing of a prompt line (UX-09). `buf` with the cursor at char index `cur`; returns the new
 /// buffer and cursor, or `None` when the key is not an editing key. Ctrl-k/Ctrl-u/Ctrl-w
-/// follow readline (kill to end, to start, previous word).
+/// follow readline (kill to end, to start, previous word); Ctrl/Alt+Left/Right move by word,
+/// Ctrl/Alt+Backspace delete the previous word, Ctrl+Delete and Alt-d the next one.
 pub(crate) fn line_edit(buf: &str, cur: usize, k: &KeyEvent) -> Option<(String, usize)> {
-    if k.modifiers.contains(KeyModifiers::ALT) {
-        return None;
-    }
     let chars: Vec<char> = buf.chars().collect();
     let len = chars.len();
     let cur = cur.min(len);
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    if k.modifiers.contains(KeyModifiers::ALT) {
+        if ctrl {
+            return None;
+        }
+        // Alt chords: the readline meta keys plus the word keys of desktop editors
+        let (next, at) = match k.code {
+            KeyCode::Left | KeyCode::Char('b') => {
+                let at = word_start(&chars, cur);
+                (chars, at)
+            }
+            KeyCode::Right | KeyCode::Char('f') => {
+                let at = word_end(&chars, cur);
+                (chars, at)
+            }
+            KeyCode::Backspace => delete_word_before(chars, cur),
+            KeyCode::Char('d') => delete_word_after(chars, cur),
+            _ => return None,
+        };
+        return Some((next.into_iter().collect(), at));
+    }
     let (next, at): (Vec<char>, usize) = match (k.code, ctrl) {
+        (KeyCode::Left, true) => {
+            let at = word_start(&chars, cur);
+            (chars, at)
+        }
+        (KeyCode::Right, true) => {
+            let at = word_end(&chars, cur);
+            (chars, at)
+        }
+        (KeyCode::Backspace, true) => delete_word_before(chars, cur),
+        (KeyCode::Delete, true) => delete_word_after(chars, cur),
         (KeyCode::Left, false) | (KeyCode::Char('b'), true) => (chars, cur.saturating_sub(1)),
         (KeyCode::Right, false) | (KeyCode::Char('f'), true) => (chars, (cur + 1).min(len)),
         (KeyCode::Home, false) | (KeyCode::Char('a'), true) => (chars, 0),
@@ -471,12 +499,7 @@ pub(crate) fn line_edit(buf: &str, cur: usize, k: &KeyEvent) -> Option<(String, 
         }
         (KeyCode::Char('k'), true) => (chars[..cur].to_vec(), cur),
         (KeyCode::Char('u'), true) => (chars[cur..].to_vec(), 0),
-        (KeyCode::Char('w'), true) => {
-            let start = word_start(&chars, cur);
-            let mut v = chars[..start].to_vec();
-            v.extend_from_slice(&chars[cur..]);
-            (v, start)
-        }
+        (KeyCode::Char('w'), true) => delete_word_before(chars, cur),
         (KeyCode::Char(c), false) => {
             let mut v = chars[..cur].to_vec();
             v.push(c);
@@ -486,6 +509,34 @@ pub(crate) fn line_edit(buf: &str, cur: usize, k: &KeyEvent) -> Option<(String, 
         _ => return None,
     };
     Some((next.into_iter().collect(), at))
+}
+
+/// `chars` without the word before `cur`, and the new cursor.
+fn delete_word_before(chars: Vec<char>, cur: usize) -> (Vec<char>, usize) {
+    let start = word_start(&chars, cur);
+    let mut v = chars[..start].to_vec();
+    v.extend_from_slice(&chars[cur..]);
+    (v, start)
+}
+
+/// `chars` without the word after `cur`; the cursor stays.
+fn delete_word_after(chars: Vec<char>, cur: usize) -> (Vec<char>, usize) {
+    let end = word_end(&chars, cur);
+    let mut v = chars[..cur].to_vec();
+    v.extend_from_slice(&chars[end..]);
+    (v, cur)
+}
+
+/// End of the word after `cur`: skip spaces, then non-spaces (mirror of [`word_start`]).
+fn word_end(chars: &[char], cur: usize) -> usize {
+    let mut i = cur.min(chars.len());
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    while i < chars.len() && !chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
 }
 
 /// Start of the word before `cur` (readline unix-word-rubout): skip spaces, then non-spaces.
@@ -553,6 +604,81 @@ mod tests {
 
     fn edit(buf: &str, cur: usize, k: KeyEvent) -> (String, usize) {
         line_edit(buf, cur, &k).expect("editing key")
+    }
+
+    #[test]
+    fn ctrl_and_alt_arrows_move_by_word() {
+        let line = "split-window  -h 中文 x";
+        let n = line.chars().count();
+        let ctrl_left = key(KeyCode::Left, KeyModifiers::CONTROL);
+        let ctrl_right = key(KeyCode::Right, KeyModifiers::CONTROL);
+        assert_eq!(edit(line, n, ctrl_left).1, 20);
+        assert_eq!(edit(line, 20, ctrl_left).1, 17, "CJK run is one word");
+        assert_eq!(
+            edit(line, 17, ctrl_left).1,
+            14,
+            "runs of spaces are skipped"
+        );
+        assert_eq!(edit(line, 0, ctrl_left).1, 0);
+        assert_eq!(edit(line, 0, ctrl_right).1, 12);
+        assert_eq!(edit(line, 12, ctrl_right).1, 16);
+        assert_eq!(edit(line, n, ctrl_right).1, n);
+        // a stale cursor past the end is clamped
+        assert_eq!(edit(line, 999, ctrl_right).1, n);
+        // readline Alt-b / Alt-f and Alt+arrows do the same, without changing the text
+        let alt = |c| key(c, KeyModifiers::ALT);
+        assert_eq!(edit(line, n, alt(KeyCode::Char('b'))), (line.into(), 20));
+        assert_eq!(edit(line, 0, alt(KeyCode::Char('f'))), (line.into(), 12));
+        assert_eq!(edit(line, n, alt(KeyCode::Left)).1, 20);
+        assert_eq!(edit(line, 0, alt(KeyCode::Right)).1, 12);
+    }
+
+    #[test]
+    fn word_deletion_keys() {
+        let ctrl_bs = key(KeyCode::Backspace, KeyModifiers::CONTROL);
+        let alt_bs = key(KeyCode::Backspace, KeyModifiers::ALT);
+        let ctrl_del = key(KeyCode::Delete, KeyModifiers::CONTROL);
+        let alt_d = key(KeyCode::Char('d'), KeyModifiers::ALT);
+        assert_eq!(
+            edit("kill-pane -t 中文", 15, ctrl_bs),
+            ("kill-pane -t ".into(), 13)
+        );
+        assert_eq!(
+            edit("kill-pane -t 3", 14, alt_bs),
+            ("kill-pane -t ".into(), 13)
+        );
+        assert_eq!(
+            edit("kill-pane -t 3", 14, ctrl('w')),
+            ("kill-pane -t ".into(), 13)
+        );
+        assert_eq!(edit("a  bc d", 1, ctrl_del), ("a d".into(), 1));
+        assert_eq!(edit("a  bc d", 1, alt_d), ("a d".into(), 1));
+        // at the ends nothing is removed
+        assert_eq!(edit("abc", 0, ctrl_bs), ("abc".into(), 0));
+        assert_eq!(edit("abc", 3, ctrl_del), ("abc".into(), 3));
+        assert_eq!(edit("", 0, alt_d), (String::new(), 0));
+    }
+
+    #[test]
+    fn ctrl_alt_chords_are_never_text() {
+        // Windows fills in the unmodified character for a Ctrl+Alt chord on a key that types
+        // nothing (Ctrl+Alt+; arrives as `;`), which cannot be told apart from AltGr here, so
+        // the prompt leaves every Ctrl+Alt chord alone, as before.
+        let chord = |c| key(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        for c in [
+            ';', ',', '.', '/', '[', '\'', '-', '=', '@', '{', '\\', 'ł', 'a', '7', ' ',
+        ] {
+            assert!(line_edit("marker", 6, &chord(c)).is_none(), "{c:?}");
+        }
+        let shifted = key(
+            KeyCode::Char('|'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+        );
+        assert!(line_edit("marker", 6, &shifted).is_none());
+        let left = key(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::ALT);
+        assert!(line_edit("ab", 1, &left).is_none());
+        // plain Alt+symbol is still not an editing key
+        assert!(line_edit("ab", 1, &key(KeyCode::Char('@'), KeyModifiers::ALT)).is_none());
     }
 
     #[test]

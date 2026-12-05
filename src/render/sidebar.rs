@@ -3,7 +3,7 @@
 //! Layout is pure: [`sidebar_rows`] decides what each line shows. The drawer and the mouse
 //! handler both use it, so a click always lands on the line that was drawn.
 use super::overlay::status_word;
-use super::{BOLD, Cell, Ctx, DIM, Grid, cut};
+use super::{BOLD, Ctx, DIM, Grid, cut};
 use crate::api::Status;
 use crate::api::agent::status as agent_status;
 use crate::i18n::{Lang, tr, trf};
@@ -591,26 +591,9 @@ pub(super) fn draw_sidebar(g: &mut Grid, cx: &Ctx) {
     let t = &cx.theme;
     for y in 0..h.saturating_sub(1) {
         for x in sx..w {
-            g.put(
-                x,
-                y,
-                Cell {
-                    fg: t.c(t.sidebar_fg),
-                    bg: t.c(t.sidebar_bg),
-                    ..Cell::default()
-                },
-            );
+            g.fill(x, y, " ", t.c(t.sidebar_fg), t.c(t.sidebar_bg), 0);
         }
-        g.put(
-            sx,
-            y,
-            Cell {
-                s: t.g.vline.into(),
-                fg: t.c(t.border),
-                bg: t.c(t.sidebar_bg),
-                ..Cell::default()
-            },
-        );
+        g.fill(sx, y, t.g.vline, t.c(t.border), t.c(t.sidebar_bg), 0);
     }
     let tw = sidebar_text_width(st, s);
     let groups = group_views(st, s, cx.lang);
