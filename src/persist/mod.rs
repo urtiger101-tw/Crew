@@ -383,8 +383,8 @@ fn clear_at(path: Option<&Path>) {
 /// Restore the saved layout into an empty server. Returns the number of sessions restored.
 ///
 /// The whole file is read as bytes, then parsed and validated before anything is spawned. Any
-/// read or parse failure moves the file to `<file>.bad`, so later autosaves cannot delete it.
-/// When only some sessions come back, the original is kept as `<file>.partial.bad`.
+/// read or parse failure moves the file to a `.bad` backup. When only some sessions come back,
+/// the original is kept in a `.partial.bad` backup. Repeated attempts get numbered backups.
 pub fn restore_on_start(shared: &Shared) -> Result<usize, String> {
     restore_from(state_path().as_deref(), shared)
 }
@@ -440,17 +440,19 @@ fn is_partial(attempted: usize, restored: usize) -> bool {
     restored > 0 && restored < attempted
 }
 
-/// Copy the original state file to `<file>.partial.bad` before the next autosave overwrites it.
-/// If the copy fails, the original is moved to `<file>.bad` instead, so it is not lost.
+/// Copy the original state file before the next autosave overwrites it.
+/// If the copy fails, fall back to moving the original out of the way.
 fn keep_partial_copy(path: &Path) {
-    let bad = with_suffix(path, ".partial.bad");
-    match fs::copy(path, &bad) {
-        Ok(_) => crate::log!(
+    let copy = write_restore_backup(path, ".partial.bad", |backup| {
+        fs::copy(path, backup).map(|_| ())
+    });
+    match copy {
+        Ok(backup) => crate::log!(
             "restore: partial restore; original kept at {}",
-            bad.display()
+            backup.display()
         ),
         Err(e) => {
-            crate::log!("restore: copy to {} failed: {e}", bad.display());
+            crate::log!("restore: backup copy of {} failed: {e:#}", path.display());
             let _ = quarantine(path, "partial restore; backup copy failed");
         }
     }
@@ -634,17 +636,53 @@ fn write_atomic(path: &Path, data: &str) -> io::Result<()> {
     replaced
 }
 
-/// Move an invalid snapshot to `<path>.bad`. Returns the error message to report.
+/// Keep the standard suffix on the first backup. Reserve a numbered sibling
+/// if it already exists, so a second backup cannot overwrite the first.
+fn write_restore_backup(
+    path: &Path,
+    suffix: &str,
+    write_backup: impl FnOnce(&Path) -> io::Result<()>,
+) -> anyhow::Result<PathBuf> {
+    let base = with_suffix(path, suffix);
+    let mut backup = base.clone();
+    let mut serial = 0u64;
+    loop {
+        match fs::File::create_new(&backup) {
+            Ok(file) => {
+                drop(file);
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                serial += 1;
+                backup = with_suffix(&base, &format!(".{serial}"));
+            }
+            Err(e) => return Err(e).with_context(|| format!("creating {}", backup.display())),
+        }
+    }
+
+    if let Err(e) = write_backup(&backup) {
+        remove_state_file(&backup);
+        return Err(e).with_context(|| format!("writing {}", backup.display()));
+    }
+    Ok(backup)
+}
+
+/// Move an invalid snapshot to a backup. Returns the error message to report.
 fn quarantine(path: &Path, reason: &str) -> String {
-    let bad = with_suffix(path, ".bad");
-    match fs::rename(path, &bad) {
-        Ok(()) => {
-            crate::log!("restore: {reason}; moved to {}", bad.display());
-            format!("{reason}; moved to {}", bad.display())
+    match write_restore_backup(path, ".bad", |backup| fs::rename(path, backup)) {
+        Ok(backup) => {
+            crate::log!("restore: {reason}; moved to {}", backup.display());
+            format!("{reason}; moved to {}", backup.display())
         }
         Err(e) => {
-            crate::log!("restore: {reason}; move to {} failed: {e}", bad.display());
-            format!("{reason}; could not move to {}: {e}", bad.display())
+            crate::log!(
+                "restore: {reason}; move of {} failed: {e:#}",
+                path.display()
+            );
+            format!(
+                "{reason}; could not move {} to a backup: {e:#}",
+                path.display()
+            )
         }
     }
 }

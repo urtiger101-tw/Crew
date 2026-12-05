@@ -60,6 +60,7 @@
   explicit state path is configured.
 
 - Coalesce pending redraw notifications during bursts of pane output.
+- Preserve earlier failed or partial layout snapshots when saving a new backup.
 
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
