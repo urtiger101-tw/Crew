@@ -1,6 +1,6 @@
 //! Key specs and terminal input: herdr key syntax and legacy tmux names to bytes, sending keys,
 //! and `submit` (paste, short delay, Enter).
-use super::ensure_pane;
+use super::{ensure_pane, write_input};
 use crate::api::{ApiError, lock};
 use crate::keys::encode;
 use crate::server::{Shared, State};
@@ -153,8 +153,7 @@ pub fn send_keys(st: &mut State, pid: usize, keys: &[String]) -> Result<(), ApiE
     ensure_pane(st, pid)?;
     let app_cursor = st.panes[&pid].parser.screen().application_cursor();
     let bytes = keys_to_bytes(keys, app_cursor)?;
-    st.write_pane(pid, &bytes);
-    Ok(())
+    write_input(st, pid, &bytes)
 }
 
 /// Paste `text` (bracketed-paste aware), wait `enter_delay_ms` without holding the lock, then Enter.
