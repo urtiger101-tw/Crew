@@ -66,6 +66,9 @@ pub(crate) struct ToolbarLayout {
     pub btns: Vec<Btn>,
     /// column of the ellipsis that marks dropped buttons; `None` when all fit or no room
     pub more: Option<u16>,
+    /// labels follow their key chip with no space (`F1hide`), used when that fits more
+    /// buttons into a narrow bar
+    pub compact: bool,
 }
 
 /// Command line of button `index` as configured (defaults when none are set).
@@ -128,17 +131,36 @@ pub fn toolbar_command(cfg: &Config, index: usize) -> Option<String> {
     command_of(cfg, index).map(guarded)
 }
 
-/// Columns of one button: the key chip, then ` label`.
-fn button_width(it: &Item) -> u16 {
-    let w = it.key.width() + it.label.width() + 1;
+/// Columns of one button: the key chip, then ` label` (`label` when `compact`).
+fn button_width(it: &Item, compact: bool) -> u16 {
+    let w = it.key.width() + it.label.width() + usize::from(!compact);
     u16::try_from(w).unwrap_or(u16::MAX)
 }
 
 /// Pure toolbar layout for `w` columns. Buttons are placed left to right with a one-column
 /// gap; the first one that does not fit and every later one are dropped whole (a label is
-/// never cut), and an ellipsis `ell` marks the drop when there is room for it.
+/// never cut), and an ellipsis `ell` marks the drop when there is room for it. When buttons
+/// are dropped, a compact layout without the space after each key chip is used instead if it
+/// shows more of them (CJK labels are wide, so this matters most on an 80-column zh-TW bar).
 pub(crate) fn toolbar_layout(items: &[Item], w: u16, ell: &str) -> ToolbarLayout {
-    let widths: Vec<u32> = items.iter().map(|it| u32::from(button_width(it))).collect();
+    let spaced = place(items, w, ell, false);
+    if spaced.btns.len() == items.len() {
+        return spaced;
+    }
+    let compact = place(items, w, ell, true);
+    if compact.btns.len() > spaced.btns.len() {
+        compact
+    } else {
+        spaced
+    }
+}
+
+/// [`toolbar_layout`] for one label spacing.
+fn place(items: &[Item], w: u16, ell: &str, compact: bool) -> ToolbarLayout {
+    let widths: Vec<u32> = items
+        .iter()
+        .map(|it| u32::from(button_width(it, compact)))
+        .collect();
     let gaps = u32::from(GAP) * (items.len().saturating_sub(1) as u32);
     let cap = if w <= 80 { 6 } else { usize::MAX };
     let all_fit = items.len() <= cap && widths.iter().sum::<u32>() + gaps <= u32::from(w);
@@ -174,7 +196,11 @@ pub(crate) fn toolbar_layout(items: &[Item], w: u16, ell: &str) -> ToolbarLayout
         };
         (ell_w > 0 && at + ell_w <= u32::from(w)).then_some(at as u16)
     };
-    ToolbarLayout { btns, more }
+    ToolbarLayout {
+        btns,
+        more,
+        compact,
+    }
 }
 
 /// Command line of the toolbar button under (`col`, `row`) for client `c`, computed with the
@@ -238,8 +264,12 @@ pub(super) fn draw_toolbar(g: &mut Grid, cx: &Ctx) {
         let it = &items[b.index];
         let x = x0 + b.x0;
         let used = g.text(x, 0, b.x1 - b.x0, &it.key, chip.0, chip.1, chip.2);
-        let label = format!(" {}", it.label);
-        g.text(x + used, 0, b.x1 - b.x0 - used, &label, fg, bg, attrs);
+        let room = b.x1 - b.x0 - used;
+        if layout.compact {
+            g.text(x + used, 0, room, &it.label, fg, bg, attrs);
+        } else {
+            g.text(x + used, 0, room, &format!(" {}", it.label), fg, bg, attrs);
+        }
     }
     if let Some(mx) = layout.more {
         let ell = t.g.ellipsis;
@@ -285,17 +315,24 @@ mod tests {
             item("F2", "new", "new-window"),
             item("F3", "zoom", "resize-pane -Z"),
         ];
-        // F2 cannot fit at 13 columns; at 15 it leaves no room for the marker.
+        // F2 cannot fit at 13 columns, spaced or compact.
         let l = toolbar_layout(&items, 13, "…");
         assert_eq!(spans(&l), vec![(0, 0, 7)]);
         assert_eq!(l.more, Some(8));
+        assert!(
+            !l.compact,
+            "compact shows no more buttons, so labels stay spaced"
+        );
+        // At 15 the spaced F2 leaves no room for the marker; compact `F2new` does.
         let l = toolbar_layout(&items, 15, "…");
-        assert_eq!(spans(&l), vec![(0, 0, 7)]);
-        assert_eq!(l.more, Some(8));
-        // At 16 columns F2 and the marker both fit.
+        assert_eq!(spans(&l), vec![(0, 0, 6), (1, 7, 12)]);
+        assert_eq!(l.more, Some(13));
+        assert!(l.compact);
+        // At 16 columns spaced F2 and the marker both fit.
         let l = toolbar_layout(&items, 16, "…");
         assert_eq!(spans(&l), vec![(0, 0, 7), (1, 8, 14)]);
         assert_eq!(l.more, Some(15));
+        assert!(!l.compact);
     }
 
     #[test]
@@ -314,7 +351,8 @@ mod tests {
             toolbar_layout(&[], 10, "…"),
             ToolbarLayout {
                 btns: vec![],
-                more: None
+                more: None,
+                compact: false,
             }
         );
     }
@@ -328,7 +366,13 @@ mod tests {
         // CJK characters occupy two columns, with one gap between buttons.
         let l = toolbar_layout(&items, 17, "…");
         assert_eq!(spans(&l), vec![(0, 0, 7), (1, 8, 17)]);
+        assert!(!l.compact);
+        // one column short: compact still shows both instead of `F1 說明 …`
         let l = toolbar_layout(&items, 16, "…");
+        assert_eq!(spans(&l), vec![(0, 0, 6), (1, 7, 15)]);
+        assert_eq!(l.more, None);
+        assert!(l.compact);
+        let l = toolbar_layout(&items, 14, "…");
         assert_eq!(spans(&l), vec![(0, 0, 7)]);
         assert_eq!(l.more, Some(8));
     }
@@ -433,13 +477,13 @@ mod tests {
     fn drawer_paints_chips_labels_and_the_ellipsis() {
         let env = crate::theme::ClientEnv::default();
         let (text, attrs) = drawn_row(40, false, env);
-        assert_eq!(text, "F1 hide F2 new F3 split│ F4 split─ …    ");
+        assert_eq!(text, "F1hide F2new F3split│ F4split─ F5zoom … ");
         assert_eq!(
             &attrs[..3],
             &[BOLD, BOLD, 0],
             "chip is bold, label is plain"
         );
-        assert_eq!(attrs[35], DIM, "ellipsis is faint");
+        assert_eq!(attrs[38], DIM, "ellipsis is faint");
         // sidebar on: the toolbar stops before the sidebar columns
         let (text, _) = drawn_row(80, true, env);
         assert_eq!(
@@ -456,7 +500,7 @@ mod tests {
             ..Default::default()
         };
         let (text, attrs) = drawn_row(40, false, env);
-        assert_eq!(text, "F1 hide F2 new F3 split| F4 split- ~    ");
+        assert_eq!(text, "F1hide F2new F3split| F4split- F5zoom ~ ");
         assert!(text.is_ascii());
         assert_eq!(attrs[0], BOLD | INVERSE, "mono chip is inverse");
     }
@@ -468,6 +512,45 @@ mod tests {
         let layout = toolbar_layout(&items, 80, "…");
         assert_eq!(layout.btns.len(), 6);
         assert!(layout.more.is_some());
+    }
+
+    #[test]
+    fn narrow_zh_tw_bar_goes_compact_only_when_it_shows_more() {
+        let cfg = Config::default();
+        let items = toolbar_items(&cfg, Lang::ZhTw, false);
+        let text = |l: &ToolbarLayout| {
+            let sep = if l.compact { "" } else { " " };
+            l.btns
+                .iter()
+                .map(|b| format!("{}{sep}{}", items[b.index].key, items[b.index].label))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        // 28 columns used to show only `F1 隱藏 F2 新視窗 …`
+        let l = toolbar_layout(&items, 28, "…");
+        assert_eq!(text(&l), "F1隱藏 F2新視窗 F3左右分割");
+        assert_eq!(l.more, Some(27));
+        // 50 columns: five buttons instead of four
+        let l = toolbar_layout(&items, 50, "…");
+        assert_eq!(text(&l), "F1隱藏 F2新視窗 F3左右分割 F4上下分割 F5縮放");
+        // 52 columns: compact would not add a button, so the spaced labels stay
+        let l = toolbar_layout(&items, 52, "…");
+        assert!(!l.compact);
+        assert_eq!(
+            text(&l),
+            "F1 隱藏 F2 新視窗 F3 左右分割 F4 上下分割 F5 縮放"
+        );
+        for w in 0..=120u16 {
+            let l = toolbar_layout(&items, w, "…");
+            let end = l.btns.last().map_or(0, |b| b.x1);
+            assert!(end <= w, "w={w}: buttons overflow");
+            if let Some(m) = l.more {
+                assert!(m >= end && m < w, "w={w}: ellipsis at {m}");
+            }
+            for pair in l.btns.windows(2) {
+                assert!(pair[1].x0 > pair[0].x1, "w={w}: buttons touch");
+            }
+        }
     }
 
     #[test]

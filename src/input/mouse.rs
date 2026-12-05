@@ -940,13 +940,16 @@ mod tests {
     fn toolbar_spans_only_pane_columns_and_hides_when_off() {
         let mut st = toolbar_state(true);
         st.sessions[0].sidebar = true;
-        // Pane area is 92 columns: F1..F10 fit, F11 onward are dropped.
-        assert_eq!(click(&mut st, 68, 0).as_deref(), Some("choose-tree"));
+        // Pane area is 92 columns: spaced labels fit F1..F10, the compact `F1hide` layout
+        // fits F1..F11, so it is used and F12 is dropped.
+        assert_eq!(click(&mut st, 62, 0).as_deref(), Some("choose-tree"));
         assert_eq!(
-            click(&mut st, 76, 0).as_deref(),
+            click(&mut st, 68, 0).as_deref(),
             Some("confirm-before kill-pane")
         );
-        assert_eq!(click(&mut st, 86, 0), None, "overflow marker");
+        assert_eq!(click(&mut st, 76, 0).as_deref(), Some("toggle-sidebar"));
+        assert_eq!(click(&mut st, 86, 0), None, "gap after F11");
+        assert_eq!(click(&mut st, 87, 0), None, "overflow marker");
         assert_eq!(click(&mut st, 100, 0), None, "sidebar column");
         let mut off = toolbar_state(false);
         assert_eq!(click(&mut off, 0, 0), None);
