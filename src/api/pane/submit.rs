@@ -306,6 +306,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pane_paste_brackets_multiline_text_without_enter() {
+        let (shared, pane, bytes) = spawn_fixture("fixture_clear");
+        let Reply::Json(reply) = crate::api::handle(
+            &shared,
+            crate::api::Request::PanePaste {
+                pane,
+                text: "one\ntwo".into(),
+            },
+        )
+        .unwrap() else {
+            panic!("expected json")
+        };
+        assert_eq!(reply["bracketed"], true, "{reply}");
+        assert_eq!(*bytes.lock().unwrap(), b"\x1b[200~one\rtwo\x1b[201~");
+        let escape = crate::api::handle(
+            &shared,
+            crate::api::Request::PanePaste {
+                pane,
+                text: "x\x1b[2J".into(),
+            },
+        );
+        assert!(escape.is_err(), "control characters must be refused");
+        let _ = lock(&shared).panes.get_mut(&pane).unwrap().child.kill();
+    }
+
     struct FailOnWrite {
         inner: Box<dyn std::io::Write + Send>,
         remaining: usize,

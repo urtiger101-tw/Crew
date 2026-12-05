@@ -69,6 +69,7 @@ pub fn handle(shared: &Shared, req: Request) -> ApiResult {
         Request::PaneRead { .. }
         | Request::PaneSendText { .. }
         | Request::PaneSendKeys { .. }
+        | Request::PanePaste { .. }
         | Request::PaneRun { .. }
         | Request::PaneSubmit { .. }
         | Request::PaneWaitOutput { .. } => io_op(shared, req),
@@ -126,6 +127,7 @@ fn io_op(shared: &Shared, req: Request) -> ApiResult {
         } => read_pane(shared, pane, source, lines),
         Request::PaneSendText { pane, text } => send_text(shared, pane, &text),
         Request::PaneSendKeys { pane, keys } => send_keys_op(shared, pane, &keys),
+        Request::PanePaste { pane, text } => paste_text(shared, pane, &text),
         Request::PaneRun { pane, command } => {
             let delay = run_enter_delay(shared, pane);
             submit(shared, pane, &command, delay)?;
@@ -159,6 +161,32 @@ fn send_text(shared: &Shared, pane: usize, text: &str) -> ApiResult {
     st.write_pane(pid, text.as_bytes());
     st.mark_dirty();
     Ok(sent())
+}
+
+fn paste_text(shared: &Shared, pane: usize, text: &str) -> ApiResult {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err(ApiError::invalid(
+            "paste text may contain only printable characters, tabs and newlines",
+        ));
+    }
+    let mut st = lock(shared);
+    let pid = resolve_pane(&st, Some(pane))?;
+    let bracketed = st
+        .panes
+        .get(&pid)
+        .is_some_and(|p| p.parser.screen().bracketed_paste());
+    if text.contains('\n') && !bracketed {
+        return Err(ApiError::invalid(
+            "the pane did not enable bracketed paste, so each newline would press Enter; \
+             paste a single line or read the text with `crew clip show`",
+        ));
+    }
+    st.paste(pid, text);
+    st.mark_dirty();
+    Ok(Reply::Json(json!({"pasted": true, "bracketed": bracketed})))
 }
 
 fn send_keys_op(shared: &Shared, pane: usize, keys: &[String]) -> ApiResult {
