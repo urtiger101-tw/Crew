@@ -2,6 +2,26 @@ use super::connection::{event_may_spawn, handle_client_event, workspace_attach_n
 use super::{TitleMode, contain_vt, wants_title};
 
 #[test]
+fn dirty_updates_coalesce_pending_redraw_notifications() {
+    let (notify, rx) = super::redraw_wakeup_channel();
+    let mut st = super::test_state();
+    st.notify = notify;
+
+    st.mark_dirty();
+    assert_eq!(rx.try_recv(), Ok(()));
+    for _ in 0..2_000 {
+        st.mark_dirty();
+    }
+    assert!(st.dirty);
+    assert_eq!(rx.try_iter().count(), 1);
+
+    st.dirty = false;
+    st.mark_dirty();
+    assert!(st.dirty);
+    assert_eq!(rx.try_recv(), Ok(()));
+}
+
+#[test]
 fn aurora_runtime_theme_updates_only_default_bindings() {
     use crate::commands::Cmd;
     let mut st = super::test_state();

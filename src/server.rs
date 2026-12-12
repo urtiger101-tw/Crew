@@ -53,7 +53,7 @@ pub struct State {
     pub dirty: bool,
     /// Per session id: (current window id, previously used window id), for `choose-window`.
     pub window_mru: HashMap<usize, (usize, Option<usize>)>,
-    notify: mpsc::Sender<()>,
+    notify: mpsc::SyncSender<()>,
 }
 
 /// Output within this time after spawn (shell banner, prompt) is not "unseen work".
@@ -106,6 +106,10 @@ pub(crate) struct SplitOptions {
     pub shell: Option<Vec<String>>,
 }
 
+fn redraw_wakeup_channel() -> (mpsc::SyncSender<()>, mpsc::Receiver<()>) {
+    mpsc::sync_channel(1)
+}
+
 /// In-memory state for handler tests; no listener, PTY or background thread is started.
 #[cfg(test)]
 pub(crate) fn test_state() -> State {
@@ -116,7 +120,7 @@ pub(crate) fn test_state() -> State {
         ..Config::default()
     };
     let (bindings, _) = cfg.bindings();
-    let (notify, _) = mpsc::channel();
+    let (notify, _) = redraw_wakeup_channel();
     State {
         autofocus: Default::default(),
         chrome: chrome::Cache::default(),
@@ -617,8 +621,7 @@ impl State {
                         st.events
                             .record("pane.output", Some(id), serde_json::json!({"bytes": n}));
                         st.autofocus_update(Instant::now());
-                        st.dirty = true;
-                        let _ = st.notify.send(());
+                        st.mark_dirty();
                     }
                 }
             }
@@ -1020,7 +1023,8 @@ impl State {
 
     pub(crate) fn mark_dirty(&mut self) {
         self.dirty = true;
-        let _ = self.notify.send(());
+        // A pending wakeup already covers this update. Never wait while holding the state lock.
+        let _ = self.notify.try_send(());
     }
 
     pub(crate) fn locate(&self, pid: usize) -> Option<(usize, usize)> {
@@ -1736,7 +1740,7 @@ pub fn run() -> Result<()> {
     crate::log!("server starting, pid {}", std::process::id());
     enable_child_ctrl_c();
     let listener = ipc::listen().inspect_err(|e| crate::log!("listen failed: {e}"))?;
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = redraw_wakeup_channel();
     let cfg = Config::load();
     let (bindings, _) = cfg.bindings();
     let shared: Shared = Arc::new(Mutex::new(State {
@@ -1789,7 +1793,8 @@ pub fn run() -> Result<()> {
         loop {
             let _ = rx.recv_timeout(Duration::from_millis(500));
             std::thread::sleep(Duration::from_millis(8));
-            while rx.try_recv().is_ok() {}
+            // Fold updates that arrived during the coalescing interval into this draw.
+            let _ = rx.try_recv();
             if last_tick.elapsed() > Duration::from_millis(500) {
                 crate::agent_detection::refresh(&sh);
             }

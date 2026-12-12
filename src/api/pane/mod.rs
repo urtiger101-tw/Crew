@@ -158,8 +158,7 @@ fn read_pane(shared: &Shared, pane: usize, source: ReadSource, lines: Option<usi
 fn send_text(shared: &Shared, pane: usize, text: &str) -> ApiResult {
     let mut st = lock(shared);
     let pid = resolve_pane(&st, Some(pane))?;
-    st.write_pane(pid, text.as_bytes());
-    st.mark_dirty();
+    write_input(&mut st, pid, text.as_bytes())?;
     Ok(sent())
 }
 
@@ -193,8 +192,22 @@ fn send_keys_op(shared: &Shared, pane: usize, keys: &[String]) -> ApiResult {
     let mut st = lock(shared);
     let pid = resolve_pane(&st, Some(pane))?;
     send_keys(&mut st, pid, keys)?;
-    st.mark_dirty();
     Ok(sent())
+}
+
+fn write_input(st: &mut State, pid: usize, input: &[u8]) -> Result<(), ApiError> {
+    let result = st.write_pane_checked(pid, input);
+    // The write can leave copy mode or produce output before returning an error.
+    st.mark_dirty();
+    result.map_err(|e| {
+        ApiError::new(
+            "internal",
+            format!(
+                "writing input to {} failed ({e}). The pane may have received part of the input.",
+                pane_id_str(pid)
+            ),
+        )
+    })
 }
 
 /// Poll the pane's logical lines every `POLL_INTERVAL` until one matches or the deadline passes.

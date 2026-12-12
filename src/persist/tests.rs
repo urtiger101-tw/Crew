@@ -396,6 +396,38 @@ fn quarantine_moves_file_to_bad_suffix() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn quarantine_preserves_previous_invalid_snapshots() {
+    let dir = scratch_dir("repeated-quarantine");
+    let path = dir.join("state.json");
+    fs::write(&path, b"first broken snapshot").unwrap();
+    quarantine(&path, "parse: first");
+    fs::write(&path, b"second broken snapshot").unwrap();
+    let report = quarantine(&path, "parse: second");
+
+    let first = with_suffix(&path, ".bad");
+    let second = with_suffix(&path, ".bad.1");
+    assert_eq!(fs::read(first).unwrap(), b"first broken snapshot");
+    assert_eq!(fs::read(&second).unwrap(), b"second broken snapshot");
+    assert!(report.ends_with(&format!("moved to {}", second.display())));
+    assert!(!path.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_quarantine_keeps_earlier_backup_and_cleans_reservation() {
+    let dir = scratch_dir("failed-quarantine");
+    let path = dir.join("missing.json");
+    let first = with_suffix(&path, ".bad");
+    fs::write(&first, b"earlier snapshot").unwrap();
+
+    let report = quarantine(&path, "read failed");
+    assert!(report.contains("could not move"));
+    assert_eq!(fs::read(first).unwrap(), b"earlier snapshot");
+    assert!(!with_suffix(&path, ".bad.1").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 // M2: a partial restore keeps the original file as `<file>.partial.bad`.
 
 #[test]
@@ -417,6 +449,23 @@ fn keep_partial_copy_preserves_original_bytes() {
     assert_eq!(fs::read(&kept).unwrap(), b"original snapshot");
     assert!(path.exists(), "the state file itself stays in place");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn partial_restore_preserves_previous_original_snapshots() {
+    let dir = scratch_dir("repeated-partial");
+    let path = dir.join("state.json");
+    fs::write(&path, b"first original snapshot").unwrap();
+    keep_partial_copy(&path);
+    fs::write(&path, b"second original snapshot").unwrap();
+    keep_partial_copy(&path);
+
+    let first = with_suffix(&path, ".partial.bad");
+    let second = with_suffix(&path, ".partial.bad.1");
+    assert_eq!(fs::read(first).unwrap(), b"first original snapshot");
+    assert_eq!(fs::read(second).unwrap(), b"second original snapshot");
+    assert_eq!(fs::read(&path).unwrap(), b"second original snapshot");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 // M1: restored agent names must be valid and unique.

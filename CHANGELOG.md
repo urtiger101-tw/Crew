@@ -92,6 +92,11 @@
 
 - Move local client connection handling into its own server module.
 
+- Coalesce pending redraw notifications during bursts of pane output.
+- Preserve earlier failed or partial layout snapshots when saving a new backup.
+- Report PTY write errors from `pane send-text`, `pane send-keys` and
+  `agent send-keys` so callers can check for partial delivery.
+
 ## 0.6.0 — Agent recovery and terminal UX (2026-11-02)
 
 - Add the studio theme, native Windows clipboard image paste, UTF-8 pane console

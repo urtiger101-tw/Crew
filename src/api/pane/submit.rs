@@ -349,6 +349,16 @@ mod tests {
         }
     }
 
+    fn fail_after_writes(shared: &Shared, pane: usize, remaining: usize) {
+        let mut st = lock(shared);
+        let p = st.panes.get_mut(&pane).unwrap();
+        let writer = std::mem::replace(&mut p.writer, Box::new(std::io::sink()));
+        p.writer = Box::new(FailOnWrite {
+            inner: writer,
+            remaining,
+        });
+    }
+
     #[test]
     fn write_failures_report_ambiguous_delivery_and_never_retry() {
         for (successful_writes, expected, expected_bytes) in [
@@ -360,15 +370,7 @@ mod tests {
             ),
         ] {
             let (shared, pane, bytes) = spawn_fixture("fixture_clear");
-            {
-                let mut st = lock(&shared);
-                let p = st.panes.get_mut(&pane).unwrap();
-                let writer = std::mem::replace(&mut p.writer, Box::new(std::io::sink()));
-                p.writer = Box::new(FailOnWrite {
-                    inner: writer,
-                    remaining: successful_writes,
-                });
-            }
+            fail_after_writes(&shared, pane, successful_writes);
             let Reply::Json(reply) = submit_checked(&shared, pane, "hello", Some(250)).unwrap()
             else {
                 panic!("expected json")
@@ -377,6 +379,37 @@ mod tests {
             assert_eq!(reply["evidence"], expected);
             assert_eq!(*bytes.lock().unwrap(), expected_bytes);
             let _ = lock(&shared).panes.get_mut(&pane).unwrap().child.kill();
+        }
+    }
+
+    #[test]
+    fn send_requests_report_a_failed_pty_write() {
+        use crate::api::{Request, Target};
+
+        let (shared, pane, bytes) = spawn_fixture("fixture_clear");
+        fail_after_writes(&shared, pane, 0);
+        let requests = [
+            Request::PaneSendText {
+                pane,
+                text: "hello".into(),
+            },
+            Request::PaneSendKeys {
+                pane,
+                keys: vec!["Enter".into()],
+            },
+            Request::AgentSendKeys {
+                target: Target::Pane(pane),
+                keys: vec!["Enter".into()],
+            },
+        ];
+        let results = requests.map(|request| crate::api::handle(&shared, request));
+        let _ = lock(&shared).panes.get_mut(&pane).unwrap().child.kill();
+
+        assert!(bytes.lock().unwrap().is_empty());
+        for result in results {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "internal");
+            assert!(error.message.contains("fixture write failed"), "{error}");
         }
     }
 
